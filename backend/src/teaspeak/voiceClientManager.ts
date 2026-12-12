@@ -173,20 +173,8 @@ function deserializeIdentity(raw: string | undefined, secLevel: number, onLog?: 
   }
 
   if (raw.startsWith('JSON:')) {
-    try {
-      const template = generateIdentity(secLevel);
-      const parsed = JSON.parse(raw.slice(5), (_k, v) => {
-        if (v && typeof v === 'object' && '__bigint' in v) return BigInt(v.__bigint);
-        if (v && typeof v === 'object' && '__b64' in v) return new Uint8Array(Buffer.from(v.__b64, 'base64'));
-        return v;
-      });
-      const restored = Object.create(Object.getPrototypeOf(template));
-      Object.assign(restored, parsed);
-      return restored;
-    } catch (err: any) {
-      onLog?.(`Identity JSON restore failed: ${err?.message || err}`);
-      return null;
-    }
+    onLog?.('Upgrading legacy identity format to permanent identity...');
+    return null;
   }
 
   try {
@@ -372,7 +360,8 @@ class VoiceClientManager extends EventEmitter {
 
     if (identity) {
       const uid = extractUid(identity) || savedRow?.uid || '';
-      opts.onLog?.(`Loaded persistent identity${uid ? ` (uid=${uid})` : ''}`);
+      const method = candidateRaw.startsWith('JSON2:') ? 'JSON2' : 'exportString';
+      opts.onLog?.(`Loaded persistent identity [${method}]${uid ? ` (uid=${uid})` : ''}`);
       // Ensure bot_identities table is synced if it came from opts.identityString
       if (!savedRow || savedRow.identity_string === '[object Object]') {
         exportedIdentity = serializeIdentity(identity);
@@ -387,7 +376,8 @@ class VoiceClientManager extends EventEmitter {
       db.prepare(
         'INSERT OR REPLACE INTO bot_identities (bot_id, identity_string, uid, security_level) VALUES (?, ?, ?, ?)'
       ).run(opts.botId, exportedIdentity, uid, secLevel);
-      opts.onLog?.(`Generated & saved new unique identity${uid ? ` (uid=${uid})` : ''}`);
+      const method = exportedIdentity.startsWith('JSON2:') ? 'JSON2' : 'exportString';
+      opts.onLog?.(`Generated & saved new unique identity [${method}]${uid ? ` (uid=${uid})` : ''}`);
     }
 
     const nick = (opts.nickname || 'Jacob Bot').slice(0, 30);
