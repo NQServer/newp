@@ -1,0 +1,549 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Disc3,
+  Plus,
+  Play,
+  Pause,
+  Square,
+  SkipForward,
+  SkipBack,
+  Volume2,
+  Sliders,
+  Trash2,
+  Plug,
+  Unplug,
+  X,
+  Save,
+} from 'lucide-react';
+import { api } from '../lib/api';
+
+interface MusicBotsPageProps {
+  bots: any[];
+  channels: any[];
+  onRefresh: () => void;
+  onToggleBot: (bot: any) => void;
+}
+
+const NAME_PRESETS = [
+  { label: '🎵 {name} | {track}', value: '🎵 {name} | {track}' },
+  { label: '🎧 {name} ❖ {track}', value: '🎧 {name} ❖ {track}' },
+  { label: '▶ {track} — {name}', value: '▶ {track} — {name}' },
+  { label: '[{status}] {name} • {track}', value: '[{status}] {name} • {track}' },
+];
+
+export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
+  bots,
+  channels,
+  onRefresh,
+  onToggleBot,
+}) => {
+  const musicBots = bots.filter((b) => b.type === 'music');
+  const [states, setStates] = useState<any[]>([]);
+  const [playlists, setPlaylists] = useState<any[]>([]);
+  const [radios, setRadios] = useState<any[]>([]);
+
+  const [showCreate, setShowCreate] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newChannelId, setNewChannelId] = useState(channels[0]?.cid || '1');
+
+  const [editingBot, setEditingBot] = useState<any | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editCfg, setEditCfg] = useState<any>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const loadData = async () => {
+    const [st, pl, rd] = await Promise.all([
+      api('/music/states').catch(() => ({ states: [] })),
+      api('/music/playlists').catch(() => ({ playlists: [] })),
+      api('/music/radios').catch(() => ({ radios: [] })),
+    ]);
+    setStates(st.states || []);
+    setPlaylists(pl.playlists || []);
+    setRadios(rd.radios || []);
+  };
+
+  useEffect(() => {
+    loadData();
+  }, [bots]);
+
+  const createMusicBot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await api('/bots', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: newName || 'Jacob Music',
+        type: 'music',
+        enabled: false,
+        config: {
+          channelId: newChannelId || channels[0]?.cid || '1',
+          nickname: newName || 'Jacob Music',
+          idleNickname: newName || 'Jacob Music',
+          playingNameTemplate: '🎵 {name} | {track}',
+          description: 'Jacob Panel MusicBot',
+          volume: 50,
+          maxVolume: 100,
+          audioQuality: 'high',
+          mode: 'voice',
+          autoReconnect: true,
+          reconnectDelaySec: 10,
+          resolveWithYtDlp: true,
+          autoDjEnabled: true,
+          autoDjPlaylistId: 'pl_autodj_default',
+          autoDjRadioUrl: '',
+          autoPauseWhenEmpty: true,
+          emptyPauseDelaySec: 15,
+          autoResumeOnJoin: true,
+          chatCommandsEnabled: true,
+          commandPrefix: '!',
+          shuffle: true,
+          repeat: 'all',
+          intervalSec: 10,
+        },
+      }),
+    });
+    setNewName('');
+    setShowCreate(false);
+    onRefresh();
+  };
+
+  const toggleConnection = async (bot: any, isConnected: boolean) => {
+    setBusyId(bot.id);
+    try {
+      await api(`/music/${bot.id}/${isConnected ? 'disconnect' : 'spawn'}`, { method: 'POST' });
+      onRefresh();
+      loadData();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const sendControl = async (botId: string, action: string, payload?: any) => {
+    await api(`/music/${botId}/control`, {
+      method: 'POST',
+      body: JSON.stringify({ action, payload }),
+    });
+    loadData();
+  };
+
+  const quickAssignPlaylist = async (bot: any, playlistId: string) => {
+    await api(`/bots/${bot.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ config: { ...bot.config, autoDjPlaylistId: playlistId } }),
+    });
+    onRefresh();
+  };
+
+  const saveSettings = async () => {
+    if (!editingBot) return;
+    await api(`/bots/${editingBot.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name: editName, config: editCfg }),
+    });
+    setEditingBot(null);
+    onRefresh();
+  };
+
+  const deleteBot = async (id: string) => {
+    await api(`/bots/${id}`, { method: 'DELETE' });
+    onRefresh();
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h3 className="text-lg font-semibold text-white">موزیک‌بات‌های اختصاصی (کلاینت مستقل TeaSpeak)</h3>
+          <p className="text-xs text-slate-400">
+            اتصال و قطع اتصال مستقل به چنل، انتخاب پلی‌لیست، اتو ریکانکت، تغییر نام زنده هنگام پخش و تنظیمات کامل.
+          </p>
+        </div>
+        <button onClick={() => setShowCreate(!showCreate)} className="btn-primary text-sm flex items-center gap-2">
+          <Plus className="w-4 h-4" />
+          ساخت موزیک‌بات جدید
+        </button>
+      </div>
+
+      {showCreate && (
+        <form onSubmit={createMusicBot} className="glass-card rounded-2xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">نام بات در سرور (Nickname)</label>
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="مثال: Jacob Music"
+              className="glass-input w-full"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">چنل اتصال بات</label>
+            <select
+              value={newChannelId}
+              onChange={(e) => setNewChannelId(e.target.value)}
+              className="glass-input w-full"
+            >
+              {channels.map((c) => (
+                <option key={c.cid} value={c.cid}>#{c.cid} — {c.channel_name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="flex gap-2">
+            <button type="submit" className="btn-primary flex-1 text-sm">ساخت بات</button>
+            <button type="button" onClick={() => setShowCreate(false)} className="btn-secondary text-sm">انصراف</button>
+          </div>
+        </form>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {musicBots.map((bot) => {
+          const st = states.find((s) => s.botId === bot.id) || {
+            volume: bot.config?.volume ?? 50,
+            mode: bot.config?.mode || 'voice',
+            isPlaying: false,
+            isPaused: false,
+            currentTrack: null,
+          };
+          const isConnectedClient = Boolean(bot.config?.teaspeakClientId || bot.config?.teaspeakBotId);
+
+          return (
+            <div key={bot.id} className="glass-card rounded-2xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className={`w-11 h-11 rounded-xl flex items-center justify-center ${
+                    isConnectedClient ? 'bg-emerald-500/20 text-emerald-300' : 'bg-violet-500/20 text-violet-300'
+                  }`}>
+                    <Disc3 className={`w-6 h-6 ${st.isPlaying ? 'animate-spin' : ''}`} />
+                  </div>
+                  <div>
+                    <h4 className="font-semibold text-white">{bot.name}</h4>
+                    <p className="text-xs text-slate-400">
+                      {isConnectedClient
+                        ? `متصل به چنل #${bot.config?.channelId} (کلاینت #${bot.config.teaspeakClientId || bot.config.teaspeakBotId})`
+                        : `آماده اتصال به چنل #${bot.config?.channelId || '?'}`}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => toggleConnection(bot, isConnectedClient)}
+                    disabled={busyId === bot.id}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition ${
+                      isConnectedClient
+                        ? 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 border-rose-500/30'
+                        : 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border-emerald-500/30'
+                    }`}
+                  >
+                    {isConnectedClient ? <Unplug className="w-3.5 h-3.5" /> : <Plug className="w-3.5 h-3.5" />}
+                    {busyId === bot.id ? 'صبر کنید...' : isConnectedClient ? 'قطع اتصال' : 'اتصال به چنل'}
+                  </button>
+
+                  <button
+                    onClick={() => onToggleBot(bot)}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-medium ${
+                      bot.enabled ? 'bg-cyan-500/20 text-cyan-300' : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {bot.enabled ? 'Auto-DJ روشن' : 'Auto-DJ خاموش'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Playlist Selector & Now Playing */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/80 text-xs flex items-center">
+                  <span className="text-slate-300 truncate">
+                    {st.currentTrack ? `🎵 ${st.currentTrack.title}` : '⏹️ در حال انتظار برای پخش'}
+                  </span>
+                </div>
+                <select
+                  value={bot.config?.autoDjPlaylistId || ''}
+                  onChange={(e) => quickAssignPlaylist(bot, e.target.value)}
+                  className="glass-input py-2 text-xs"
+                >
+                  <option value="">انتخاب پلی‌لیست برای پخش...</option>
+                  {playlists.map((p) => (
+                    <option key={p.id} value={p.id}>پلی‌لیست: {p.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <button onClick={() => sendControl(bot.id, 'prev')} className="btn-secondary p-2 rounded-lg">
+                    <SkipBack className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => sendControl(bot.id, st.isPlaying || st.isPaused ? 'pause' : 'play', { playlistId: bot.config?.autoDjPlaylistId })}
+                    className="btn-primary p-2.5 rounded-lg"
+                  >
+                    {st.isPlaying && !st.isPaused ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                  </button>
+                  <button onClick={() => sendControl(bot.id, 'stop')} className="btn-secondary p-2 rounded-lg">
+                    <Square className="w-4 h-4" />
+                  </button>
+                  <button onClick={() => sendControl(bot.id, 'next')} className="btn-secondary p-2 rounded-lg">
+                    <SkipForward className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 flex-1 max-w-[180px]">
+                  <Volume2 className="w-4 h-4 text-slate-400 shrink-0" />
+                  <input
+                    type="range"
+                    min={0}
+                    max={bot.config?.maxVolume ?? 100}
+                    value={st.volume}
+                    onChange={(e) => sendControl(bot.id, 'volume', { volume: Number(e.target.value) })}
+                    className="w-full accent-cyan-500"
+                  />
+                  <span className="text-xs text-slate-400 w-8">{st.volume}%</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => sendControl(bot.id, 'mode', { mode: st.mode === 'voice' ? 'whisper' : 'voice' })}
+                    className="px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-slate-200 hover:bg-slate-700"
+                  >
+                    حالت: {st.mode === 'whisper' ? 'Whisper' : 'Voice'}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setEditingBot(bot);
+                      setEditName(bot.name);
+                      setEditCfg({ ...bot.config });
+                    }}
+                    className="px-3 py-1.5 rounded-xl text-xs bg-slate-800 text-cyan-300 hover:bg-slate-700 flex items-center gap-1.5"
+                  >
+                    <Sliders className="w-3.5 h-3.5" />
+                    تنظیمات کامل بات
+                  </button>
+                </div>
+
+                <button onClick={() => deleteBot(bot.id)} className="p-2 text-slate-400 hover:text-rose-400">
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Individual Per-Bot Full Settings Modal */}
+      {editingBot && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="glass-card rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="font-bold text-white">تنظیمات کامل موزیک‌بات: {editingBot.name}</h3>
+              <button onClick={() => setEditingBot(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1">نام پایه بات (Nickname)</label>
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => {
+                    setEditName(e.target.value);
+                    setEditCfg({ ...editCfg, nickname: e.target.value });
+                  }}
+                  className="glass-input w-full"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">نام در حالت بیکاری (Idle Nickname)</label>
+                <input
+                  type="text"
+                  value={editCfg.idleNickname || editName}
+                  onChange={(e) => setEditCfg({ ...editCfg, idleNickname: e.target.value })}
+                  className="glass-input w-full"
+                />
+              </div>
+
+              <div className="md:col-span-2 space-y-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800">
+                <label className="block text-amber-300 font-medium">
+                  قالب تغییر نام بات هنگام پخش موزیک ({'{name}'}, {'{track}'}, {'{status}'})
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {NAME_PRESETS.map((p) => (
+                    <button
+                      key={p.value}
+                      type="button"
+                      onClick={() => setEditCfg({ ...editCfg, playingNameTemplate: p.value })}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={editCfg.playingNameTemplate || '🎵 {name} | {track}'}
+                  onChange={(e) => setEditCfg({ ...editCfg, playingNameTemplate: e.target.value })}
+                  className="glass-input w-full"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">چنل اختصاصی بات</label>
+                <select
+                  value={editCfg.channelId || ''}
+                  onChange={(e) => setEditCfg({ ...editCfg, channelId: e.target.value })}
+                  className="glass-input w-full"
+                >
+                  {channels.map((c) => (
+                    <option key={c.cid} value={c.cid}>#{c.cid} — {c.channel_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">کیفیت پخش صدا (Audio Quality)</label>
+                <select
+                  value={editCfg.audioQuality || 'high'}
+                  onChange={(e) => setEditCfg({ ...editCfg, audioQuality: e.target.value })}
+                  className="glass-input w-full"
+                >
+                  <option value="low">Low (64 kbps)</option>
+                  <option value="medium">Medium (96 kbps)</option>
+                  <option value="high">High (192 kbps)</option>
+                  <option value="studio">Studio Opus (320 kbps)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">سقف مجاز ولوم (%)</label>
+                <input
+                  type="number"
+                  min={10}
+                  max={100}
+                  value={editCfg.maxVolume ?? 100}
+                  onChange={(e) => setEditCfg({ ...editCfg, maxVolume: Number(e.target.value) })}
+                  className="glass-input w-full"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">پیشوند دستورات چت</label>
+                <input
+                  type="text"
+                  value={editCfg.commandPrefix || '!'}
+                  onChange={(e) => setEditCfg({ ...editCfg, commandPrefix: e.target.value })}
+                  className="glass-input w-full"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">پلی‌لیست Auto-DJ</label>
+                <select
+                  value={editCfg.autoDjPlaylistId || ''}
+                  onChange={(e) => setEditCfg({ ...editCfg, autoDjPlaylistId: e.target.value })}
+                  className="glass-input w-full"
+                >
+                  <option value="">پخش از رادیو (بدون پلی‌لیست)</option>
+                  {playlists.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">رادیوی پیش‌فرض Auto-DJ</label>
+                <select
+                  value={editCfg.autoDjRadioUrl || ''}
+                  onChange={(e) => setEditCfg({ ...editCfg, autoDjRadioUrl: e.target.value })}
+                  className="glass-input w-full"
+                >
+                  <option value="">انتخاب ایستگاه رادیو...</option>
+                  {radios.map((r) => (
+                    <option key={r.id} value={r.url}>{r.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">تاخیر پاز در چنل خالی (ثانیه)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editCfg.emptyPauseDelaySec ?? 15}
+                  onChange={(e) => setEditCfg({ ...editCfg, emptyPauseDelaySec: Number(e.target.value) })}
+                  className="glass-input w-full"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">تاخیر Auto-Reconnect (ثانیه)</label>
+                <input
+                  type="number"
+                  min={5}
+                  value={editCfg.reconnectDelaySec ?? 10}
+                  onChange={(e) => setEditCfg({ ...editCfg, reconnectDelaySec: Number(e.target.value) })}
+                  className="glass-input w-full"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-4 text-xs text-slate-300 pt-2">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={editCfg.autoReconnect ?? true}
+                  onChange={(e) => setEditCfg({ ...editCfg, autoReconnect: e.target.checked })}
+                />
+                اتو ریکانکت خودکار در صورت قطع شدن
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={editCfg.resolveWithYtDlp ?? true}
+                  onChange={(e) => setEditCfg({ ...editCfg, resolveWithYtDlp: e.target.checked })}
+                />
+                استخراج مستقیم لینک صوتی با yt-dlp / ffmpeg
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editCfg.autoDjEnabled)}
+                  onChange={(e) => setEditCfg({ ...editCfg, autoDjEnabled: e.target.checked })}
+                />
+                Auto-DJ خودکار
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editCfg.autoPauseWhenEmpty)}
+                  onChange={(e) => setEditCfg({ ...editCfg, autoPauseWhenEmpty: e.target.checked })}
+                />
+                پاز خودکار در چنل خالی
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editCfg.autoResumeOnJoin)}
+                  onChange={(e) => setEditCfg({ ...editCfg, autoResumeOnJoin: e.target.checked })}
+                />
+                ادامه از همان نقطه با ورود کاربر
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editCfg.chatCommandsEnabled)}
+                  onChange={(e) => setEditCfg({ ...editCfg, chatCommandsEnabled: e.target.checked })}
+                />
+                دستورات چت (!play, !radio, !skip, !vol)
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
+              <button onClick={() => setEditingBot(null)} className="btn-secondary text-sm">انصراف</button>
+              <button onClick={saveSettings} className="btn-primary text-sm flex items-center gap-2">
+                <Save className="w-4 h-4" />
+                ذخیره تنظیمات
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
