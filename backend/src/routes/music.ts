@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../db/database';
+import fs from 'fs';
+import path from 'path';
+import { db, audioDir } from '../db/database';
 import { requireAuth } from '../middleware/auth';
 import { botEngine } from '../bots/botEngine';
 import { teaSpeak } from '../teaspeak/connector';
@@ -12,6 +14,17 @@ import {
 } from '../bots/musicBot';
 
 const router = Router();
+
+// Public audio stream endpoint so TeaSpeak MusicBot can fetch uploaded MP3/OGG/WAV files
+router.get('/stream/:filename', (req, res) => {
+  const safeName = path.basename(req.params.filename);
+  const fullPath = path.join(audioDir, safeName);
+  if (!fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: 'Audio file not found' });
+  }
+  res.sendFile(fullPath);
+});
+
 router.use(requireAuth);
 
 router.get('/states', (_req, res) => {
@@ -20,11 +33,46 @@ router.get('/states', (_req, res) => {
   res.json({ states, activeCount: getAllMusicRuntimeStates().filter((s) => s.isPlaying).length });
 });
 
+// Spawn & personally connect a panel MusicBot as a real client on TeaSpeak
+router.post('/:botId/spawn', async (req, res) => {
+  const bot = botEngine.getBot(req.params.botId);
+  if (!bot || bot.type !== 'music') {
+    return res.status(404).json({ error: 'Music bot not found' });
+  }
+  const cfg = bot.config as MusicBotConfig;
+  try {
+    const spawned = await teaSpeak.spawnAndConfigureMusicBot({
+      channelId: cfg.channelId,
+      nickname: cfg.nickname || bot.name,
+      description: cfg.description || `TeaManager MusicBot (${bot.name})`,
+      volume: cfg.volume ?? 50,
+      mode: cfg.mode || 'voice',
+    });
+
+    const nextCfg: MusicBotConfig = {
+      ...cfg,
+      teaspeakBotId: spawned.botId,
+      teaspeakClientId: spawned.clid,
+    };
+    db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(
+      JSON.stringify(nextCfg),
+      bot.id
+    );
+    const st = getMusicRuntimeState(bot.id, nextCfg);
+    st.connectedToServer = true;
+
+    botEngine.log(bot.id, 'info', `[${bot.name}] Connected to TeaSpeak as client #${spawned.clid}`);
+    res.json({ ok: true, spawned, bot: botEngine.getBot(bot.id) });
+  } catch (err: any) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
 router.post('/teaspeak-bot', async (req, res) => {
   try {
-    const { channelId } = req.body || {};
-    const result = await teaSpeak.createMusicBot(channelId);
-    res.json({ ok: result.ok, data: result.data, message: result.message });
+    const { channelId, nickname } = req.body || {};
+    const result = await teaSpeak.spawnAndConfigureMusicBot({ channelId, nickname });
+    res.json({ ok: true, data: result });
   } catch (err: any) {
     res.status(502).json({ error: err.message });
   }
@@ -111,6 +159,70 @@ router.delete('/playlists/:id/tracks/:trackId', (req, res) => {
     req.params.trackId,
     req.params.id
   );
+  res.json({ ok: true });
+});
+
+// ==================== Radio Stations ====================
+
+router.get('/radios', (_req, res) => {
+  const radios = db.prepare('SELECT * FROM radio_stations ORDER BY created_at DESC').all();
+  res.json({ radios });
+});
+
+router.post('/radios', (req, res) => {
+  const { name, genre = 'Live Radio', url, bitrate = '128kbps', country = 'Global' } = req.body || {};
+  if (!name || !url) return res.status(400).json({ error: 'Radio name and URL are required' });
+  const id = `rad_${uuidv4().slice(0, 8)}`;
+  db.prepare(
+    'INSERT INTO radio_stations (id, name, genre, url, bitrate, country) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(id, name, genre, url, bitrate, country);
+  res.status(201).json({ id, name, genre, url, bitrate, country });
+});
+
+router.delete('/radios/:id', (req, res) => {
+  db.prepare('DELETE FROM radio_stations WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ==================== Local Audio Uploads ====================
+
+router.get('/audio', (_req, res) => {
+  const files = db.prepare('SELECT * FROM audio_files ORDER BY created_at DESC').all();
+  res.json({ files });
+});
+
+router.post('/audio/upload', (req, res) => {
+  const { filename, mimeType = 'audio/mpeg', base64 } = req.body || {};
+  if (!filename || !base64) {
+    return res.status(400).json({ error: 'filename and base64 audio data are required' });
+  }
+  const ext = path.extname(filename).toLowerCase() || '.mp3';
+  const id = `aud_${uuidv4().slice(0, 8)}`;
+  const storedName = `${id}${ext}`;
+  const cleanB64 = String(base64).replace(/^data:[^;]+;base64,/, '');
+  const buf = Buffer.from(cleanB64, 'base64');
+
+  fs.writeFileSync(path.join(audioDir, storedName), buf);
+  db.prepare(
+    'INSERT INTO audio_files (id, filename, original_name, mime_type, size_bytes) VALUES (?, ?, ?, ?, ?)'
+  ).run(id, storedName, filename, mimeType, buf.length);
+
+  res.status(201).json({
+    id,
+    filename: storedName,
+    original_name: filename,
+    size_bytes: buf.length,
+    streamPath: `/api/music/stream/${storedName}`,
+  });
+});
+
+router.delete('/audio/:id', (req, res) => {
+  const row = db.prepare('SELECT * FROM audio_files WHERE id = ?').get(req.params.id) as any;
+  if (row) {
+    const p = path.join(audioDir, row.filename);
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+    db.prepare('DELETE FROM audio_files WHERE id = ?').run(req.params.id);
+  }
   res.json({ ok: true });
 });
 

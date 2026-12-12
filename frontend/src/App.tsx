@@ -5,9 +5,9 @@ import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
-import { BotManager } from './pages/BotManager';
-import { ClockCountConfig } from './pages/ClockCountConfig';
-import { MusicStudio } from './pages/MusicStudio';
+import { FlowsManager } from './pages/FlowsManager';
+import { MusicBotsPage } from './pages/MusicBotsPage';
+import { MediaLibraryPage } from './pages/MediaLibraryPage';
 import { ServerTree } from './pages/ServerTree';
 import { Settings } from './pages/Settings';
 
@@ -85,9 +85,9 @@ export function App() {
   const t = translations[lang];
   const titles: Record<string, string> = {
     dashboard: t.nav.dashboard,
-    bots: t.nav.bots,
-    clockCount: t.nav.clockCount,
-    music: t.nav.music,
+    flows: t.nav.flows,
+    musicBots: t.nav.musicBots,
+    mediaLibrary: t.nav.mediaLibrary,
     server: t.nav.server,
     settings: t.nav.settings,
   };
@@ -122,21 +122,23 @@ export function App() {
               onToggleBot={handleToggleBot}
             />
           )}
-          {activeTab === 'bots' && (
-            <BotManager
-              lang={lang}
+          {activeTab === 'flows' && (
+            <FlowsManager
               bots={bots}
               channels={channels}
               onRefresh={loadAll}
               onToggleBot={handleToggleBot}
             />
           )}
-          {activeTab === 'clockCount' && (
-            <ClockCountConfig bots={bots} channels={channels} onRefresh={loadAll} />
+          {activeTab === 'musicBots' && (
+            <MusicBotsPage
+              bots={bots}
+              channels={channels}
+              onRefresh={loadAll}
+              onToggleBot={handleToggleBot}
+            />
           )}
-          {activeTab === 'music' && (
-            <MusicStudio lang={lang} bots={bots} channels={channels} onRefresh={loadAll} />
-          )}
+          {activeTab === 'mediaLibrary' && <MediaLibraryPage bots={bots} />}
           {activeTab === 'server' && (
             <ServerTree channels={channels} clients={clients} onRefresh={loadAll} />
           )}

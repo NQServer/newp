@@ -1,12 +1,15 @@
 import { teaSpeak } from '../teaspeak/connector';
 
 export interface CountBotConfig {
+  mode?: 'online' | 'staff';
   channelId: string;
-  template: string; // e.g. "👥 Online: {online}/{max} | Staff: {staff}"
+  template: string; // e.g. "[cspacer]❖[ Sᴜᴘᴘᴏʀᴛ Oɴʟɪɴᴇ: {staff} ]❖"
   excludeQueries: boolean;
   excludeMusicBots: boolean;
-  staffGroupIds: string[]; // Server group IDs to count as staff
-  watchChannelId?: string; // Optional specific channel to count users in
+  excludeAfkStaff?: boolean;
+  afkMaxIdleMinutes?: number;
+  staffGroupIds: string[];
+  watchChannelId?: string;
   intervalSec: number;
   updateDescription?: boolean;
   descriptionTemplate?: string;
@@ -37,16 +40,27 @@ export async function runCountBotTick(botId: string, cfg: CountBotConfig): Promi
   const channelsCount = serverInfo?.virtualserver_channelsonline ?? 0;
 
   const staffGroups = new Set((cfg.staffGroupIds || []).map((g) => String(g).trim()).filter(Boolean));
+  const afkLimitMs = (cfg.afkMaxIdleMinutes || 15) * 60 * 1000;
+
   const staffCount = staffGroups.size
     ? filteredClients.filter((c) => {
         const groups = (c.client_servergroups || '').split(',').map((g) => g.trim());
-        return groups.some((g) => staffGroups.has(g));
+        if (!groups.some((g) => staffGroups.has(g))) return false;
+        if (cfg.excludeAfkStaff && parseInt(c.client_idle_time || '0', 10) >= afkLimitMs) {
+          return false;
+        }
+        return true;
       }).length
     : 0;
 
   const channelUsers = cfg.watchChannelId
     ? filteredClients.filter((c) => String(c.cid) === String(cfg.watchChannelId)).length
     : 0;
+
+  const defaultTpl =
+    cfg.mode === 'staff'
+      ? '[cspacer]❖[ Sᴜᴘᴘᴏʀᴛ Oɴʟɪɴᴇ: {staff} ]❖'
+      : '[cspacer]❖[ Oɴʟɪɴᴇ: {online}/{max} ]❖';
 
   const formatStr = (tpl: string) =>
     tpl
@@ -57,7 +71,7 @@ export async function runCountBotTick(botId: string, cfg: CountBotConfig): Promi
       .replace(/\{channel_users\}/g, String(channelUsers))
       .replace(/\{percent\}/g, String(maxClients > 0 ? Math.round((onlineCount / maxClients) * 100) : 0));
 
-  const nextName = formatStr(cfg.template || '👥 Online: {online}/{max}').slice(0, 40);
+  const nextName = formatStr(cfg.template || defaultTpl).slice(0, 40);
   const prevName = lastCountNames.get(botId);
 
   if (nextName !== prevName) {

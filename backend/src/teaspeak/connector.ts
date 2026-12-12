@@ -289,6 +289,11 @@ export class TeaSpeakConnector extends EventEmitter {
     return res.ok;
   }
 
+  public async editClient(clid: string | number, props: Record<string, string | number>): Promise<boolean> {
+    const res = await this.runCommand('clientedit', { clid, ...props }, true);
+    return res.ok;
+  }
+
   public async sendTextMessage(targetMode: 1 | 2 | 3, target: string | number, msg: string): Promise<boolean> {
     const res = await this.runCommand('sendtextmessage', {
       targetmode: targetMode,
@@ -327,6 +332,41 @@ export class TeaSpeakConnector extends EventEmitter {
 
   public async createMusicBot(cid?: string | number) {
     return this.runCommand('musicbotcreate', cid ? { cid } : {}, true);
+  }
+
+  public async spawnAndConfigureMusicBot(opts: {
+    channelId?: string;
+    nickname?: string;
+    description?: string;
+    volume?: number;
+    mode?: 'voice' | 'whisper';
+  }): Promise<{ botId: string; clid: string }> {
+    const createRes = await this.createMusicBot(opts.channelId);
+    if (!createRes.ok) {
+      throw new Error(`musicbotcreate failed: ${createRes.message} (${createRes.code})`);
+    }
+    const botId = createRes.data?.[0]?.bot_id || createRes.data?.[0]?.clid || '';
+    const clid = createRes.data?.[0]?.clid || botId;
+
+    if (clid) {
+      if (opts.channelId) {
+        await this.moveClient(clid, opts.channelId).catch(() => {});
+      }
+      const editProps: Record<string, string | number> = {};
+      if (opts.nickname) editProps.client_nickname = opts.nickname;
+      if (opts.description) editProps.client_description = opts.description;
+      if (Object.keys(editProps).length > 0) {
+        await this.editClient(clid, editProps).catch(() => {});
+      }
+      if (typeof opts.volume === 'number') {
+        await this.sendMusicBotCommand(clid, `volume ${opts.volume}`, false).catch(() => {});
+      }
+      if (opts.mode) {
+        await this.sendMusicBotCommand(clid, `mode ${opts.mode}`, false).catch(() => {});
+      }
+    }
+
+    return { botId: String(botId), clid: String(clid) };
   }
 
   public async deleteMusicBot(botId: string | number) {

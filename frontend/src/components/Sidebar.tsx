@@ -1,9 +1,9 @@
 import React from 'react';
 import {
   LayoutDashboard,
-  Bot,
-  Clock,
-  Music,
+  Workflow,
+  Disc3,
+  ListMusic,
   Network,
   Settings,
   LogOut,
@@ -30,9 +30,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const items = [
     { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
-    { id: 'bots', label: t.nav.bots, icon: Bot },
-    { id: 'clockCount', label: t.nav.clockCount, icon: Clock },
-    { id: 'music', label: t.nav.music, icon: Music },
+    { id: 'flows', label: t.nav.flows, icon: Workflow },
+    { id: 'musicBots', label: t.nav.musicBots, icon: Disc3 },
+    { id: 'mediaLibrary', label: t.nav.mediaLibrary, icon: ListMusic },
     { id: 'server', label: t.nav.server, icon: Network },
     { id: 'settings', label: t.nav.settings, icon: Settings },
   ];
@@ -46,7 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <div>
             <h1 className="font-bold text-lg tracking-tight text-white">{t.brand}</h1>
-            <p className="text-[11px] text-slate-400">TeaSpeak Edition</p>
+            <p className="text-[11px] text-slate-400">TeaSpeak Bot Suite</p>
           </div>
         </div>
 

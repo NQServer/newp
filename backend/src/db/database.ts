@@ -10,6 +10,11 @@ if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
 }
 
+export const audioDir = path.join(dbDir, 'audio');
+if (!fs.existsSync(audioDir)) {
+  fs.mkdirSync(audioDir, { recursive: true });
+}
+
 export const db = new Database(config.dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
@@ -110,6 +115,25 @@ export function initDatabase() {
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS radio_stations (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      genre TEXT DEFAULT 'Pop / Hits',
+      url TEXT NOT NULL,
+      bitrate TEXT DEFAULT '128kbps',
+      country TEXT DEFAULT 'Global',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS audio_files (
+      id TEXT PRIMARY KEY,
+      filename TEXT NOT NULL,
+      original_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'audio/mpeg',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS panel_api_keys (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -129,7 +153,6 @@ export function initDatabase() {
     );
   `);
 
-  // Safe migrations for existing databases
   const cols = db.prepare('PRAGMA table_info(server_profiles)').all() as { name: string }[];
   const colNames = new Set(cols.map((c) => c.name));
   if (!colNames.has('voice_port')) {
@@ -197,5 +220,16 @@ export function initDatabase() {
       0,
       0
     );
+  }
+
+  const radioCount = db.prepare('SELECT COUNT(*) as count FROM radio_stations').get() as { count: number };
+  if (radioCount.count === 0) {
+    const insertRadio = db.prepare(
+      'INSERT INTO radio_stations (id, name, genre, url, bitrate, country) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    insertRadio.run('rad_1', 'I Love Radio', 'Pop / Top 40', 'http://stream01.iloveradio.de/iloveradio1.mp3', '192kbps', 'DE');
+    insertRadio.run('rad_2', 'Lofi Girl / Chillhop', 'Lo-Fi / Chill', 'http://stream.zeno.fm/0r0xa792kwzuv', '128kbps', 'Global');
+    insertRadio.run('rad_3', 'Dance / Club Hits', 'EDM / Club', 'http://stream01.iloveradio.de/iloveradio2.mp3', '192kbps', 'DE');
+    insertRadio.run('rad_4', 'Persian Chill Radio', 'Persian / Pop', 'http://stream.zeno.fm/f3wvbbqmdg8uv', '128kbps', 'IR');
   }
 }

@@ -4,49 +4,86 @@ import { teaSpeak } from '../teaspeak/connector';
 import { BotRecord } from '../teaspeak/types';
 import { runClockBotTick, ClockBotConfig } from './clockBot';
 import { runCountBotTick, CountBotConfig } from './countBot';
-import { runAutoDjTick, controlMusicBot, MusicBotConfig } from './musicBot';
-import { handleAutomationJoin, runAutomationTick, AutomationBotConfig } from './automationBot';
+import { runAutoDjTick, controlMusicBot, getMusicRuntimeState, MusicBotConfig } from './musicBot';
+import {
+  handleAutomationJoin,
+  handleSupportChannelEnter,
+  runAutomationTick,
+  AutomationBotConfig,
+} from './automationBot';
 
 export class BotEngine extends EventEmitter {
   private timers = new Map<string, NodeJS.Timeout>();
 
   public init(): void {
-    // Wire TeaSpeak real-time events to running bots
     teaSpeak.on('cliententer', (data) => {
-      const bots = this.listBots().filter((b) => b.enabled && b.type === 'automation');
-      for (const b of bots) {
-        handleAutomationJoin(b.config as AutomationBotConfig, data).catch(() => {});
+      const flows = this.listBots().filter((b) => b.enabled && b.type === 'automation');
+      for (const b of flows) {
+        const cfg = b.config as AutomationBotConfig;
+        handleAutomationJoin(cfg, data).catch(() => {});
+        handleSupportChannelEnter(cfg, { ...data, ctid: data.ctid || data.cid })
+          .then((msg) => {
+            if (msg) this.log(b.id, 'info', `[${b.name}] ${msg}`);
+          })
+          .catch(() => {});
       }
       this.emit('event', { type: 'cliententer', data });
+    });
+
+    teaSpeak.on('clientmove', (data) => {
+      const flows = this.listBots().filter((b) => b.enabled && b.type === 'automation');
+      for (const b of flows) {
+        const cfg = b.config as AutomationBotConfig;
+        handleSupportChannelEnter(cfg, data)
+          .then((msg) => {
+            if (msg) this.log(b.id, 'info', `[${b.name}] ${msg}`);
+          })
+          .catch(() => {});
+      }
+      this.emit('event', { type: 'clientmove', data });
     });
 
     teaSpeak.on('textmessage', async (data) => {
       const msg = (data.msg || '').trim();
       if (!msg) return;
+
       const musicBots = this.listBots().filter((b) => b.enabled && b.type === 'music');
       for (const b of musicBots) {
         const cfg = b.config as MusicBotConfig;
         const prefix = cfg.commandPrefix || '!';
         if (!cfg.chatCommandsEnabled || !msg.startsWith(prefix)) continue;
+
         const parts = msg.slice(prefix.length).trim().split(/\s+/);
         const cmd = (parts[0] || '').toLowerCase();
         const arg = parts.slice(1).join(' ');
+        const target = cfg.teaspeakClientId || cfg.teaspeakBotId || cfg.channelId;
+        const inChannel = !(cfg.teaspeakClientId || cfg.teaspeakBotId);
 
         try {
-          if (cmd === 'play' && arg) {
-            await teaSpeak.sendMusicBotCommand(cfg.teaspeakBotId || cfg.channelId, `yt ${arg}`, !cfg.teaspeakBotId);
+          if ((cmd === 'play' || cmd === 'yt') && arg) {
+            await teaSpeak.sendMusicBotCommand(target, `yt ${arg}`, inChannel);
           } else if (cmd === 'radio' && arg) {
-            await teaSpeak.sendMusicBotCommand(cfg.teaspeakBotId || cfg.channelId, `radio ${arg}`, !cfg.teaspeakBotId);
+            await controlMusicBot(b.id, cfg, 'radio', { url: arg });
           } else if (cmd === 'skip' || cmd === 'next') {
             await controlMusicBot(b.id, cfg, 'next');
           } else if (cmd === 'prev') {
             await controlMusicBot(b.id, cfg, 'prev');
           } else if (cmd === 'pause') {
             await controlMusicBot(b.id, cfg, 'pause');
+          } else if (cmd === 'resume') {
+            await controlMusicBot(b.id, cfg, 'resume');
           } else if (cmd === 'stop') {
             await controlMusicBot(b.id, cfg, 'stop');
-          } else if (cmd === 'vol' && arg) {
+          } else if ((cmd === 'vol' || cmd === 'volume') && arg) {
             await controlMusicBot(b.id, cfg, 'volume', { volume: parseInt(arg, 10) });
+          } else if (cmd === 'mode' && (arg === 'voice' || arg === 'whisper')) {
+            await controlMusicBot(b.id, cfg, 'mode', { mode: arg });
+          } else if (cmd === 'np') {
+            const st = getMusicRuntimeState(b.id, cfg);
+            const npText = st.currentTrack ? `🎵 Now Playing: ${st.currentTrack.title}` : '⏹️ Nothing playing';
+            if (data.invokerid) {
+              await teaSpeak.sendTextMessage(1, data.invokerid, npText).catch(() => {});
+            }
           } else if (cmd === 'autodj') {
             await controlMusicBot(b.id, cfg, 'autodj');
           }
@@ -57,7 +94,6 @@ export class BotEngine extends EventEmitter {
       this.emit('event', { type: 'textmessage', data });
     });
 
-    // Start all enabled bots
     const enabledBots = this.listBots().filter((b) => b.enabled);
     for (const bot of enabledBots) {
       this.startBot(bot.id).catch(() => {});
@@ -101,7 +137,6 @@ export class BotEngine extends EventEmitter {
       level,
       message
     );
-    // Keep last 500 logs
     db.prepare(
       'DELETE FROM bot_logs WHERE id NOT IN (SELECT id FROM bot_logs ORDER BY id DESC LIMIT 500)'
     ).run();
@@ -125,7 +160,7 @@ export class BotEngine extends EventEmitter {
         "UPDATE bots SET status = 'running', last_run = CURRENT_TIMESTAMP, last_error = '' WHERE id = ?"
       ).run(bot.id);
 
-      if (summary && !summary.startsWith('Unchanged')) {
+      if (summary && !summary.startsWith('Unchanged') && summary !== 'Idle') {
         this.log(bot.id, 'info', `[${bot.name}] ${summary}`);
       }
       this.emit('bot_update', { id: bot.id, status: 'running', summary });
@@ -144,9 +179,9 @@ export class BotEngine extends EventEmitter {
     if (!bot) throw new Error('Bot not found');
 
     db.prepare("UPDATE bots SET enabled = 1, status = 'running', last_error = '' WHERE id = ?").run(id);
-    this.log(id, 'info', `Started bot "${bot.name}"`);
+    this.log(id, 'info', `Started "${bot.name}"`);
 
-    const intervalSec = Math.max(5, Number(bot.config?.intervalSec || 15));
+    const intervalSec = Math.max(5, Number(bot.config?.intervalSec || 10));
     await this.executeTick(bot);
 
     const timer = setInterval(async () => {
@@ -164,7 +199,7 @@ export class BotEngine extends EventEmitter {
   public stopBot(id: string): void {
     this.stopTimerOnly(id);
     db.prepare("UPDATE bots SET enabled = 0, status = 'stopped' WHERE id = ?").run(id);
-    this.log(id, 'info', `Stopped bot ${id}`);
+    this.log(id, 'info', `Stopped ${id}`);
     this.emit('bot_update', { id, status: 'stopped' });
   }
 
