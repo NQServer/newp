@@ -1,22 +1,31 @@
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { db } from '../db/database';
 import { teaSpeak } from '../teaspeak/connector';
+
+const execFileAsync = promisify(execFile);
 
 export interface MusicBotConfig {
   teaspeakBotId?: string;
   teaspeakClientId?: string;
+  shouldBeConnected?: boolean;
   channelId: string;
   nickname: string;
+  idleNickname?: string;
+  playingNameTemplate?: string; // e.g. "🎵 {name} | {track}"
   description?: string;
   volume: number;
   maxVolume?: number;
   audioQuality?: 'low' | 'medium' | 'high' | 'studio';
   mode: 'voice' | 'whisper';
-  autoConnectOnStart?: boolean;
+  autoReconnect?: boolean;
+  reconnectDelaySec?: number;
+  resolveWithYtDlp?: boolean;
   autoDjEnabled: boolean;
   autoDjPlaylistId: string;
   autoDjRadioUrl?: string;
   autoPauseWhenEmpty: boolean;
-  emptyPauseDelaySec?: number; // Wait N seconds before pausing when channel is empty
+  emptyPauseDelaySec?: number;
   autoResumeOnJoin: boolean;
   chatCommandsEnabled: boolean;
   commandPrefix: string;
@@ -43,6 +52,7 @@ export interface MusicRuntimeState {
   mode: 'voice' | 'whisper';
   autoDjActive: boolean;
   emptySinceMs: number | null;
+  lastReconnectAttemptMs?: number;
 }
 
 const runtimeStates = new Map<string, MusicRuntimeState>();
@@ -75,6 +85,57 @@ export function getPlaylistTracks(playlistId: string) {
     .all(playlistId) as any[];
 }
 
+export function formatMusicBotNickname(
+  cfg: MusicBotConfig,
+  trackTitle: string | null,
+  status: 'playing' | 'paused' | 'stopped'
+): string {
+  const baseName = cfg.nickname || 'Jacob Music';
+  if (status === 'stopped' || !trackTitle) {
+    return (cfg.idleNickname || baseName).slice(0, 30);
+  }
+  const statusIcon = status === 'paused' ? '⏸' : '▶';
+  const tpl = cfg.playingNameTemplate || '🎵 {name} | {track}';
+  const formatted = tpl
+    .replace(/\{name\}/g, baseName)
+    .replace(/\{track\}/g, trackTitle)
+    .replace(/\{status\}/g, statusIcon);
+  // TeamSpeak / TeaSpeak client nickname limit is 30 chars
+  return formatted.slice(0, 30);
+}
+
+async function syncBotNicknameOnServer(
+  cfg: MusicBotConfig,
+  trackTitle: string | null,
+  status: 'playing' | 'paused' | 'stopped'
+): Promise<void> {
+  const clid = cfg.teaspeakClientId || cfg.teaspeakBotId;
+  if (!clid) return;
+  const nick = formatMusicBotNickname(cfg, trackTitle, status);
+  const props: Record<string, string> = { client_nickname: nick };
+  if (trackTitle) {
+    props.client_description = `🎵 Now Playing: ${trackTitle} | Managed by Jacob Panel`;
+  }
+  await teaSpeak.editClient(clid, props).catch(() => {});
+}
+
+async function resolveWithYtDlp(url: string): Promise<{ title?: string; streamUrl?: string } | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      'yt-dlp',
+      ['--no-playlist', '--dump-single-json', '-f', 'bestaudio/best', '--no-warnings', url],
+      { timeout: 10000 }
+    );
+    const info = JSON.parse(stdout);
+    return {
+      title: info.title || undefined,
+      streamUrl: info.url || undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function playTrackOnTeaSpeak(
   botId: string,
   cfg: MusicBotConfig,
@@ -87,13 +148,26 @@ export async function playTrackOnTeaSpeak(
     throw new Error('MusicBot target (teaspeakClientId or channelId) is missing');
   }
 
+  let resolvedTitle = track.title;
+  let playUrl = track.url;
+  let cmdType = track.source_type;
+
+  if (cfg.resolveWithYtDlp !== false && track.source_type === 'youtube') {
+    const resolved = await resolveWithYtDlp(track.url);
+    if (resolved?.title) resolvedTitle = resolved.title;
+    if (resolved?.streamUrl) {
+      playUrl = resolved.streamUrl;
+      cmdType = 'direct';
+    }
+  }
+
   const useChannelChat = !(cfg.teaspeakClientId || cfg.teaspeakBotId);
   const cmd =
-    track.source_type === 'youtube'
-      ? `yt ${track.url}`
-      : track.source_type === 'radio'
-      ? `radio ${track.url}`
-      : `play ${track.url}`;
+    cmdType === 'youtube'
+      ? `yt ${playUrl}`
+      : cmdType === 'radio'
+      ? `radio ${playUrl}`
+      : `play ${playUrl}`;
 
   await teaSpeak.sendMusicBotCommand(target, cmd, useChannelChat);
   const maxVol = cfg.maxVolume ?? 100;
@@ -102,7 +176,9 @@ export async function playTrackOnTeaSpeak(
 
   state.isPlaying = true;
   state.isPaused = false;
-  state.currentTrack = track;
+  state.currentTrack = { ...track, title: resolvedTitle };
+
+  await syncBotNicknameOnServer(cfg, resolvedTitle, 'playing');
 }
 
 export async function controlMusicBot(
@@ -139,6 +215,11 @@ export async function controlMusicBot(
     if (target) {
       await teaSpeak.sendMusicBotCommand(target, state.isPaused ? 'pause' : 'play', useChannelChat).catch(() => {});
     }
+    await syncBotNicknameOnServer(
+      cfg,
+      state.currentTrack?.title || null,
+      state.isPaused ? 'paused' : 'playing'
+    );
     return state;
   }
 
@@ -147,6 +228,7 @@ export async function controlMusicBot(
       await teaSpeak.sendMusicBotCommand(target, 'play', useChannelChat).catch(() => {});
       state.isPaused = false;
       state.isPlaying = true;
+      await syncBotNicknameOnServer(cfg, state.currentTrack?.title || null, 'playing');
     }
     return state;
   }
@@ -157,13 +239,14 @@ export async function controlMusicBot(
     if (target) {
       await teaSpeak.sendMusicBotCommand(target, 'stop', useChannelChat).catch(() => {});
     }
+    await syncBotNicknameOnServer(cfg, null, 'stopped');
     return state;
   }
 
   if (action === 'radio' && payload?.url) {
     await playTrackOnTeaSpeak(botId, cfg, {
       id: 'radio_live',
-      title: payload.title || 'Live Radio Stream',
+      title: payload.title || 'Live Radio',
       artist: 'Radio',
       url: payload.url,
       source_type: 'radio',
@@ -212,9 +295,42 @@ export async function controlMusicBot(
 
 export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise<string> {
   const state = getMusicRuntimeState(botId, cfg);
+  const clients = await teaSpeak.getClientList().catch(() => []);
+
+  // Auto-Reconnect Watchdog
+  if (cfg.autoReconnect && cfg.shouldBeConnected) {
+    const clid = cfg.teaspeakClientId || cfg.teaspeakBotId;
+    const isStillOnline = clid ? clients.some((c) => String(c.clid) === String(clid)) : false;
+    state.connectedToServer = isStillOnline;
+
+    if (!isStillOnline) {
+      const delayMs = Math.max(5, cfg.reconnectDelaySec ?? 10) * 1000;
+      if (!state.lastReconnectAttemptMs || Date.now() - state.lastReconnectAttemptMs >= delayMs) {
+        state.lastReconnectAttemptMs = Date.now();
+        const spawned = await teaSpeak.spawnAndConfigureMusicBot({
+          channelId: cfg.channelId,
+          nickname: cfg.idleNickname || cfg.nickname,
+          description: cfg.description || 'TeaManager MusicBot',
+          volume: state.volume,
+          mode: state.mode,
+        });
+        const nextCfg: MusicBotConfig = {
+          ...cfg,
+          teaspeakBotId: spawned.botId,
+          teaspeakClientId: spawned.clid,
+          shouldBeConnected: true,
+        };
+        db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(JSON.stringify(nextCfg), botId);
+        state.connectedToServer = true;
+        if (state.currentTrack && state.isPlaying) {
+          await playTrackOnTeaSpeak(botId, nextCfg, state.currentTrack).catch(() => {});
+        }
+        return `Auto-reconnected to TeaSpeak as #${spawned.clid}`;
+      }
+    }
+  }
 
   if (cfg.autoPauseWhenEmpty && cfg.channelId) {
-    const clients = await teaSpeak.getClientList().catch(() => []);
     const humansInChannel = clients.filter(
       (c) => String(c.cid) === String(cfg.channelId) && c.client_type === '0'
     );

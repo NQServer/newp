@@ -15,7 +15,6 @@ import {
 
 const router = Router();
 
-// Public audio stream endpoint so TeaSpeak MusicBot can fetch uploaded MP3/OGG/WAV files
 router.get('/stream/:filename', (req, res) => {
   const safeName = path.basename(req.params.filename);
   const fullPath = path.join(audioDir, safeName);
@@ -33,7 +32,6 @@ router.get('/states', (_req, res) => {
   res.json({ states, activeCount: getAllMusicRuntimeStates().filter((s) => s.isPlaying).length });
 });
 
-// Spawn & personally connect a panel MusicBot as a real client on TeaSpeak
 router.post('/:botId/spawn', async (req, res) => {
   const bot = botEngine.getBot(req.params.botId);
   if (!bot || bot.type !== 'music') {
@@ -43,7 +41,7 @@ router.post('/:botId/spawn', async (req, res) => {
   try {
     const spawned = await teaSpeak.spawnAndConfigureMusicBot({
       channelId: cfg.channelId,
-      nickname: cfg.nickname || bot.name,
+      nickname: cfg.idleNickname || cfg.nickname || bot.name,
       description: cfg.description || `TeaManager MusicBot (${bot.name})`,
       volume: cfg.volume ?? 50,
       mode: cfg.mode || 'voice',
@@ -53,6 +51,7 @@ router.post('/:botId/spawn', async (req, res) => {
       ...cfg,
       teaspeakBotId: spawned.botId,
       teaspeakClientId: spawned.clid,
+      shouldBeConnected: true,
     };
     db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(
       JSON.stringify(nextCfg),
@@ -61,8 +60,42 @@ router.post('/:botId/spawn', async (req, res) => {
     const st = getMusicRuntimeState(bot.id, nextCfg);
     st.connectedToServer = true;
 
-    botEngine.log(bot.id, 'info', `[${bot.name}] Connected to TeaSpeak as client #${spawned.clid}`);
+    botEngine.log(bot.id, 'info', `[${bot.name}] Connected to channel #${cfg.channelId} as #${spawned.clid}`);
     res.json({ ok: true, spawned, bot: botEngine.getBot(bot.id) });
+  } catch (err: any) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+router.post('/:botId/disconnect', async (req, res) => {
+  const bot = botEngine.getBot(req.params.botId);
+  if (!bot || bot.type !== 'music') {
+    return res.status(404).json({ error: 'Music bot not found' });
+  }
+  const cfg = bot.config as MusicBotConfig;
+  try {
+    await controlMusicBot(bot.id, cfg, 'stop').catch(() => {});
+    const targetId = cfg.teaspeakBotId || cfg.teaspeakClientId;
+    if (targetId) {
+      await teaSpeak.deleteMusicBot(targetId).catch(() => {});
+    }
+    const nextCfg: MusicBotConfig = {
+      ...cfg,
+      teaspeakBotId: '',
+      teaspeakClientId: '',
+      shouldBeConnected: false,
+    };
+    db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(
+      JSON.stringify(nextCfg),
+      bot.id
+    );
+    const st = getMusicRuntimeState(bot.id, nextCfg);
+    st.connectedToServer = false;
+    st.isPlaying = false;
+    st.isPaused = false;
+
+    botEngine.log(bot.id, 'info', `[${bot.name}] Disconnected from TeaSpeak server`);
+    res.json({ ok: true, bot: botEngine.getBot(bot.id) });
   } catch (err: any) {
     res.status(502).json({ error: err.message });
   }
