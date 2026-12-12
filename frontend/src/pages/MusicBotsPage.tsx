@@ -14,6 +14,9 @@ import {
   Unplug,
   X,
   Save,
+  Link2,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { api } from '../lib/api';
 
@@ -53,6 +56,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [quickUrls, setQuickUrls] = useState<Record<string, string>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const loadData = async () => {
     const [st, pl, rd, sp] = await Promise.all([
@@ -260,6 +264,22 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                         ? `متصل به ${bot.config?.serverAddress || 'سرور'} • چنل #${bot.config?.channelId} (کلاینت #${bot.config.teaspeakClientId || bot.config.teaspeakBotId})`
                         : `آماده اتصال به ${bot.config?.serverAddress || 'پروفایل سرور'} • چنل #${bot.config?.channelId || '?'}`}
                     </p>
+                    {bot.config?.userPanelEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const slug = (bot.config?.userPanelSlug || bot.id).trim();
+                          const url = `${window.location.origin}/player/${encodeURIComponent(slug)}`;
+                          navigator.clipboard?.writeText(url);
+                          setCopiedId(bot.id);
+                          setTimeout(() => setCopiedId(null), 2000);
+                        }}
+                        className="mt-1 inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
+                      >
+                        {copiedId === bot.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Link2 className="w-3 h-3" />}
+                        {copiedId === bot.id ? 'لینک پنل کپی شد!' : `کپی لینک پنل کاربر (/player/${bot.config?.userPanelSlug || bot.id})`}
+                      </button>
+                    )}
                     {bot.last_error && (
                       <p className="text-[11px] text-rose-400 mt-0.5 truncate max-w-[260px]" title={bot.last_error}>
                         خطا: {bot.last_error}
@@ -637,6 +657,73 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                 />
                 دستورات چت (!play, !radio, !skip, !vol)
               </label>
+            </div>
+
+            <div className="p-4 rounded-xl bg-indigo-950/25 border border-indigo-500/25 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-indigo-300 flex items-center gap-1.5">
+                  <Link2 className="w-4 h-4" />
+                  پنل کاربری اختصاصی (لینک پخش موزیک برای بچه‌ها)
+                </span>
+                <label className="flex items-center gap-2 text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editCfg.userPanelEnabled)}
+                    onChange={(e) =>
+                      setEditCfg({
+                        ...editCfg,
+                        userPanelEnabled: e.target.checked,
+                        userPanelSlug: editCfg.userPanelSlug || editingBot.id,
+                      })
+                    }
+                  />
+                  فعال‌سازی پنل کاربری
+                </label>
+              </div>
+              {editCfg.userPanelEnabled && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-400 mb-1">آدرس اختصاصی (Slug)</label>
+                    <input
+                      type="text"
+                      value={editCfg.userPanelSlug || editingBot.id}
+                      onChange={(e) => setEditCfg({ ...editCfg, userPanelSlug: e.target.value })}
+                      placeholder="مثال: music1"
+                      className="glass-input w-full font-mono text-xs"
+                      dir="ltr"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">رمز عبور پنل کاربری</label>
+                    <input
+                      type="text"
+                      value={editCfg.userPanelPassword || ''}
+                      onChange={(e) => setEditCfg({ ...editCfg, userPanelPassword: e.target.value })}
+                      placeholder="مثال: 123456"
+                      className="glass-input w-full font-mono text-xs"
+                      dir="ltr"
+                    />
+                  </div>
+                  <div className="md:col-span-2 flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300">
+                    <span className="truncate font-mono" dir="ltr">
+                      {window.location.origin}/player/{editCfg.userPanelSlug || editingBot.id}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = `${window.location.origin}/player/${encodeURIComponent(
+                          (editCfg.userPanelSlug || editingBot.id).trim()
+                        )}`;
+                        navigator.clipboard?.writeText(url);
+                      }}
+                      className="px-2.5 py-1 rounded bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/35 flex items-center gap-1 shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      کپی لینک
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">

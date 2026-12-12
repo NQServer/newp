@@ -14,6 +14,7 @@ import serverRoutes from './routes/server';
 import botsRoutes from './routes/bots';
 import musicRoutes from './routes/music';
 import settingsRoutes from './routes/settings';
+import publicPlayerRoutes from './routes/publicPlayer';
 
 initDatabase();
 
@@ -30,6 +31,7 @@ app.use('/api/server', serverRoutes);
 app.use('/api/bots', botsRoutes);
 app.use('/api/music', musicRoutes);
 app.use('/api/settings', settingsRoutes);
+app.use('/api/public/player', publicPlayerRoutes);
 
 const staticCandidates = [
   process.env.FRONTEND_DIST_PATH || '',

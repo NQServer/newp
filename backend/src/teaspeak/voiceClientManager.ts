@@ -112,14 +112,14 @@ function decodeComplex(val: any): any {
   return out;
 }
 
-function serializeIdentity(identity: any): string {
+async function serializeIdentity(identity: any): Promise<string> {
   const origUid = extractUid(identity);
   const pkgAny = tsClientPkg as any;
 
   const candidates: string[] = [];
   if (typeof pkgAny.identityToString === 'function') {
     try {
-      const s = pkgAny.identityToString(identity);
+      const s = await Promise.resolve(pkgAny.identityToString(identity));
       if (typeof s === 'string' && s && s !== '[object Object]') candidates.push(s);
     } catch {
       // Ignore
@@ -128,7 +128,7 @@ function serializeIdentity(identity: any): string {
   for (const fn of ['exportString', 'export', 'serialize', 'toBase64']) {
     if (typeof identity?.[fn] === 'function') {
       try {
-        const s = identity[fn]();
+        const s = await Promise.resolve(identity[fn]());
         if (typeof s === 'string' && s && s !== '[object Object]') candidates.push(s);
       } catch {
         // Ignore
@@ -139,7 +139,7 @@ function serializeIdentity(identity: any): string {
   // Verify round-trip with identityFromString before trusting any string export
   for (const s of candidates) {
     try {
-      const check = identityFromString(s);
+      const check = await Promise.resolve(identityFromString(s));
       if (check && typeof check === 'object') {
         const checkUid = extractUid(check);
         if (!origUid || !checkUid || origUid === checkUid) {
@@ -154,14 +154,14 @@ function serializeIdentity(identity: any): string {
   return 'JSON2:' + JSON.stringify(encodeComplex(identity));
 }
 
-function deserializeIdentity(raw: string | undefined, secLevel: number, onLog?: (m: string) => void): any {
+async function deserializeIdentity(raw: string | undefined, secLevel: number, onLog?: (m: string) => void): Promise<any> {
   if (!raw || raw === '[object Object]' || !raw.trim()) {
     return null;
   }
 
   if (raw.startsWith('JSON2:')) {
     try {
-      const template = generateIdentity(secLevel);
+      const template = await Promise.resolve(generateIdentity(secLevel));
       const parsed = decodeComplex(JSON.parse(raw.slice(6)));
       const restored = Object.create(Object.getPrototypeOf(template));
       Object.assign(restored, parsed);
@@ -178,7 +178,7 @@ function deserializeIdentity(raw: string | undefined, secLevel: number, onLog?: 
   }
 
   try {
-    return identityFromString(raw);
+    return await Promise.resolve(identityFromString(raw));
   } catch (err: any) {
     onLog?.(`identityFromString failed: ${err?.message || err}`);
     return null;
@@ -355,7 +355,7 @@ class VoiceClientManager extends EventEmitter {
       (savedRow?.identity_string && savedRow.identity_string !== '[object Object]' ? savedRow.identity_string : '') ||
       (opts.identityString && opts.identityString !== '[object Object]' ? opts.identityString : '');
 
-    let identity = deserializeIdentity(candidateRaw, secLevel, opts.onLog);
+    let identity = await deserializeIdentity(candidateRaw, secLevel, opts.onLog);
     let exportedIdentity = candidateRaw;
 
     if (identity) {
@@ -364,14 +364,14 @@ class VoiceClientManager extends EventEmitter {
       opts.onLog?.(`Loaded persistent identity [${method}]${uid ? ` (uid=${uid})` : ''}`);
       // Ensure bot_identities table is synced if it came from opts.identityString
       if (!savedRow || savedRow.identity_string === '[object Object]') {
-        exportedIdentity = serializeIdentity(identity);
+        exportedIdentity = await serializeIdentity(identity);
         db.prepare(
           'INSERT OR REPLACE INTO bot_identities (bot_id, identity_string, uid, security_level) VALUES (?, ?, ?, ?)'
         ).run(opts.botId, exportedIdentity, uid, secLevel);
       }
     } else {
       identity = await Promise.resolve(generateIdentity(secLevel));
-      exportedIdentity = serializeIdentity(identity);
+      exportedIdentity = await serializeIdentity(identity);
       const uid = extractUid(identity);
       db.prepare(
         'INSERT OR REPLACE INTO bot_identities (bot_id, identity_string, uid, security_level) VALUES (?, ?, ?, ?)'

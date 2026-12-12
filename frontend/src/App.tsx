@@ -10,6 +10,7 @@ import { MusicBotsPage } from './pages/MusicBotsPage';
 import { MediaLibraryPage } from './pages/MediaLibraryPage';
 import { ServerTree } from './pages/ServerTree';
 import { Settings } from './pages/Settings';
+import { PublicBotPlayerPage } from './pages/PublicBotPlayerPage';
 
 export function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
@@ -77,6 +78,11 @@ export function App() {
     await api(`/bots/${bot.id}/${bot.enabled ? 'stop' : 'start'}`, { method: 'POST' });
     loadAll();
   };
+
+  const playerMatch = window.location.pathname.match(/^\/player\/([^/]+)/);
+  if (playerMatch) {
+    return <PublicBotPlayerPage slug={decodeURIComponent(playerMatch[1])} />;
+  }
 
   if (!authed) {
     return <Login onSuccess={() => setAuthed(true)} />;

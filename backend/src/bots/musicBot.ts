@@ -35,6 +35,9 @@ export interface MusicBotConfig {
   shuffle: boolean;
   repeat: 'none' | 'one' | 'all';
   intervalSec?: number;
+  userPanelEnabled?: boolean;
+  userPanelSlug?: string;
+  userPanelPassword?: string;
 }
 
 export interface MusicRuntimeState {
