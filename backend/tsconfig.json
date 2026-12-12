@@ -3,6 +3,10 @@
     "target": "ES2022",
     "module": "CommonJS",
     "moduleResolution": "node",
+    "baseUrl": ".",
+    "paths": {
+      "@honeybbq/teamspeak-client": ["node_modules/@honeybbq/teamspeak-client/dist/index.d.ts"]
+    },
     "outDir": "./dist",
     "rootDir": "./src",
     "strict": true,

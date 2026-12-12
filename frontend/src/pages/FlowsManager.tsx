@@ -562,7 +562,8 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
             {editingBot.type === 'automation' && (
               <div className="space-y-4 border-t border-slate-800 pt-4">
                 {/* Support Poke Section */}
-                <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-3">
+                {(editCfg.flowType === 'support_poke' || editCfg.flowType === 'combined' || (!editCfg.flowType && editCfg.supportPokeEnabled)) && (
+                <div className="p-4 rounded-xl bg-slate-950/60 border border-white/[0.07] space-y-3">
                   <label className="flex items-center justify-between text-sm font-semibold text-rose-300">
                     <span>پوک استاف هنگام ورود کاربر به چنل ساپورت</span>
                     <input
@@ -626,8 +627,11 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                   )}
                 </div>
 
+                )}
+
                 {/* Welcome + Welcome Audio Section */}
-                <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-3">
+                {(editCfg.flowType === 'welcome' || editCfg.flowType === 'combined' || (!editCfg.flowType && editCfg.welcomeEnabled)) && (
+                <div className="p-4 rounded-xl bg-slate-950/60 border border-white/[0.07] space-y-3">
                   <label className="flex items-center justify-between text-sm font-semibold text-violet-300">
                     <span>بات ولکام + پخش موزیک خوشامدگویی</span>
                     <input
@@ -690,7 +694,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                             onChange={(e) => setEditCfg({ ...editCfg, welcomeMusicBotId: e.target.value })}
                             className="glass-input w-full"
                           >
-                            <option value="">انتخاب موزیک‌بات پخش‌کننده...</option>
+                            <option value="">پخش مستقیم از خود بات فیزیکی ولکام</option>
                             {musicBots.map((mb) => (
                               <option key={mb.id} value={mb.id}>{mb.name}</option>
                             ))}
@@ -751,8 +755,11 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                   )}
                 </div>
 
+                )}
+
                 {/* AFK Mover Section */}
-                <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2.5">
+                {(editCfg.flowType === 'afk_mover' || editCfg.flowType === 'combined' || (!editCfg.flowType && editCfg.afkMoverEnabled)) && (
+                <div className="p-4 rounded-xl bg-slate-950/60 border border-white/[0.07] space-y-2.5">
                   <label className="flex items-center justify-between text-sm font-semibold text-indigo-300">
                     <span>انتقال خودکار کاربران AFK</span>
                     <input
@@ -783,8 +790,11 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                   )}
                 </div>
 
+                )}
+
                 {/* Temporary Channel Creator Section */}
-                <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2.5">
+                {(editCfg.flowType === 'temp_channel' || editCfg.flowType === 'combined' || (!editCfg.flowType && editCfg.tempChannelEnabled)) && (
+                <div className="p-4 rounded-xl bg-slate-950/60 border border-white/[0.07] space-y-2.5">
                   <label className="flex items-center justify-between text-sm font-semibold text-teal-300">
                     <span>بات ساخت چنل موقت (ساب‌چنل + پسورد + ادمین چنل)</span>
                     <input
@@ -877,10 +887,11 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                     </div>
                   )}
                 </div>
+                )}
               </div>
             )}
 
-            <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
+            <div className="flex justify-end gap-3 pt-4 border-t border-white/[0.07]">
               <button onClick={() => setEditingBot(null)} className="btn-secondary text-sm">انصراف</button>
               <button onClick={saveEditor} className="btn-primary text-sm flex items-center gap-2">
                 <Save className="w-4 h-4" />
