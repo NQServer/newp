@@ -1,0 +1,39 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-[#060911] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-100;
+  }
+}
+
+@layer utilities {
+  .glass-card {
+    @apply bg-slate-900/60 backdrop-blur-xl border border-white/[0.07] shadow-[0_8px_30px_rgb(0,0,0,0.35)];
+  }
+  .glass-input {
+    @apply bg-slate-950/60 border border-white/[0.08] rounded-xl px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-400/60 focus:ring-2 focus:ring-cyan-500/15 transition;
+  }
+  .btn-primary {
+    @apply bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-medium px-4 py-2 rounded-xl shadow-md shadow-cyan-500/20 transition active:scale-[0.98] disabled:opacity-50;
+  }
+  .btn-secondary {
+    @apply bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 border border-white/[0.08] font-medium px-3.5 py-2 rounded-xl transition active:scale-[0.98] disabled:opacity-50;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.2);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
+}
