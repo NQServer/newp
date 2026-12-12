@@ -61,6 +61,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
   const [states, setStates] = useState<any[]>([]);
   const [playlists, setPlaylists] = useState<any[]>([]);
   const [radios, setRadios] = useState<any[]>([]);
+  const [audioFiles, setAudioFiles] = useState<any[]>([]);
 
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
@@ -81,15 +82,17 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const loadData = async () => {
-    const [st, pl, rd, sp] = await Promise.all([
+    const [st, pl, rd, au, sp] = await Promise.all([
       api('/music/states').catch(() => ({ states: [] })),
       api('/music/playlists').catch(() => ({ playlists: [] })),
       api('/music/radios').catch(() => ({ radios: [] })),
+      api('/music/audio').catch(() => ({ files: [] })),
       api('/settings/server-profile').catch(() => ({ profile: null })),
     ]);
     setStates(st.states || []);
     setPlaylists(pl.playlists || []);
     setRadios(rd.radios || []);
+    setAudioFiles(au.files || []);
     if (sp?.profile?.host && !newServerAddress) {
       setNewServerAddress(`${sp.profile.host}:${sp.profile.voicePort || 9987}`);
     }
@@ -129,8 +132,11 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
           reconnectDelaySec: 10,
           resolveWithYtDlp: true,
           autoDjEnabled: true,
+          autoDjSource: 'playlist',
           autoDjPlaylistId: 'pl_autodj_default',
           autoDjRadioUrl: '',
+          autoDjLocalFileUrl: '',
+          autoDjLocalFileName: '',
           autoPauseWhenEmpty: true,
           emptyPauseDelaySec: 15,
           autoResumeOnJoin: true,
@@ -178,7 +184,14 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
   const quickAssignPlaylist = async (bot: any, playlistId: string) => {
     await api(`/bots/${bot.id}`, {
       method: 'PUT',
-      body: JSON.stringify({ config: { ...bot.config, autoDjPlaylistId: playlistId } }),
+      body: JSON.stringify({
+        config: {
+          ...bot.config,
+          autoDjSource: playlistId ? 'playlist' : bot.config?.autoDjSource || 'playlist',
+          autoDjPlaylistId: playlistId,
+          ...(playlistId ? { autoDjRadioUrl: '', autoDjLocalFileUrl: '', autoDjLocalFileName: '' } : {}),
+        },
+      }),
     });
     onRefresh();
   };
@@ -196,9 +209,20 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
 
   const saveAutoDj = async () => {
     if (!autoDjBot) return;
+    const src = autoDjCfg.autoDjSource || 'playlist';
+    const normalizedCfg = {
+      ...autoDjBot.config,
+      ...autoDjCfg,
+      autoDjSource: src,
+      autoDjPlaylistId: src === 'playlist' ? (autoDjCfg.autoDjPlaylistId || '') : '',
+      autoDjRadioUrl: src === 'radio' ? (autoDjCfg.autoDjRadioUrl || '') : '',
+      autoDjLocalFileUrl: src === 'local' ? (autoDjCfg.autoDjLocalFileUrl || '') : '',
+      autoDjLocalFileName: src === 'local' ? (autoDjCfg.autoDjLocalFileName || '') : '',
+      repeat: src === 'local' ? 'one' : (autoDjCfg.repeat || 'all'),
+    };
     await api(`/bots/${autoDjBot.id}`, {
       method: 'PUT',
-      body: JSON.stringify({ config: { ...autoDjBot.config, ...autoDjCfg } }),
+      body: JSON.stringify({ config: normalizedCfg }),
     });
     setAutoDjBot(null);
     onRefresh();
@@ -383,10 +407,20 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                   <button
                     onClick={() => {
                       setAutoDjBot(bot);
+                      const detectedSource =
+                        bot.config?.autoDjSource ||
+                        (bot.config?.autoDjLocalFileUrl
+                          ? 'local'
+                          : !bot.config?.autoDjPlaylistId && bot.config?.autoDjRadioUrl
+                          ? 'radio'
+                          : 'playlist');
                       setAutoDjCfg({
                         autoDjEnabled: Boolean(bot.config?.autoDjEnabled),
-                        autoDjPlaylistId: bot.config?.autoDjPlaylistId || 'pl_autodj_default',
+                        autoDjSource: detectedSource,
+                        autoDjPlaylistId: bot.config?.autoDjPlaylistId || '',
                         autoDjRadioUrl: bot.config?.autoDjRadioUrl || '',
+                        autoDjLocalFileUrl: bot.config?.autoDjLocalFileUrl || '',
+                        autoDjLocalFileName: bot.config?.autoDjLocalFileName || '',
                         shuffle: bot.config?.shuffle ?? true,
                         repeat: bot.config?.repeat || 'all',
                         autoPauseWhenEmpty: bot.config?.autoPauseWhenEmpty ?? true,
@@ -544,47 +578,136 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                 />
               </label>
 
+              <div>
+                <label className="block text-slate-400 mb-1.5">
+                  {isFa ? 'منبع پخش خودکار (فقط یک مورد فعال)' : 'Auto-DJ Source (Mutually Exclusive)'}
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'playlist', label: isFa ? 'پلی‌لیست' : 'Playlist' },
+                    { id: 'radio', label: isFa ? 'فقط رادیو' : 'Radio Only' },
+                    { id: 'local', label: isFa ? 'تک‌فایل لوکال' : 'Local File' },
+                  ].map((opt) => {
+                    const active = (autoDjCfg.autoDjSource || 'playlist') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          if (opt.id === 'playlist') {
+                            setAutoDjCfg({
+                              ...autoDjCfg,
+                              autoDjSource: 'playlist',
+                              autoDjPlaylistId: autoDjCfg.autoDjPlaylistId || playlists[0]?.id || '',
+                              autoDjRadioUrl: '',
+                              autoDjLocalFileUrl: '',
+                              autoDjLocalFileName: '',
+                            });
+                          } else if (opt.id === 'radio') {
+                            setAutoDjCfg({
+                              ...autoDjCfg,
+                              autoDjSource: 'radio',
+                              autoDjPlaylistId: '',
+                              autoDjLocalFileUrl: '',
+                              autoDjLocalFileName: '',
+                            });
+                          } else {
+                            setAutoDjCfg({
+                              ...autoDjCfg,
+                              autoDjSource: 'local',
+                              autoDjPlaylistId: '',
+                              autoDjRadioUrl: '',
+                              repeat: 'one',
+                            });
+                          }
+                        }}
+                        className={`px-3 py-2 rounded-xl font-medium border transition ${
+                          active
+                            ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
+                            : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-400 mb-1">{isFa ? 'پلی‌لیست Auto-DJ' : 'Auto-DJ Playlist'}</label>
-                  <select
-                    value={autoDjCfg.autoDjPlaylistId || ''}
-                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, autoDjPlaylistId: e.target.value })}
-                    className="glass-input w-full"
-                  >
-                    <option value="">{isFa ? 'بدون پلی‌لیست (رادیو)' : 'None (Use Radio)'}</option>
-                    {playlists.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </div>
+                {(autoDjCfg.autoDjSource || 'playlist') === 'playlist' && (
+                  <>
+                    <div className="sm:col-span-2">
+                      <label className="block text-slate-400 mb-1">{isFa ? 'انتخاب پلی‌لیست' : 'Select Playlist'}</label>
+                      <select
+                        value={autoDjCfg.autoDjPlaylistId || ''}
+                        onChange={(e) => setAutoDjCfg({ ...autoDjCfg, autoDjPlaylistId: e.target.value })}
+                        className="glass-input w-full"
+                      >
+                        <option value="">{isFa ? 'انتخاب پلی‌لیست...' : 'Select playlist...'}</option>
+                        {playlists.map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </div>
 
-                <div>
-                  <label className="block text-slate-400 mb-1">{isFa ? 'رادیوی پشتیبان' : 'Fallback Radio'}</label>
-                  <select
-                    value={autoDjCfg.autoDjRadioUrl || ''}
-                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, autoDjRadioUrl: e.target.value })}
-                    className="glass-input w-full"
-                  >
-                    <option value="">{isFa ? 'انتخاب ایستگاه...' : 'Select radio...'}</option>
-                    {radios.map((r) => (
-                      <option key={r.id} value={r.url}>{r.name}</option>
-                    ))}
-                  </select>
-                </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">{isFa ? 'حالت تکرار (Repeat)' : 'Repeat Mode'}</label>
+                      <select
+                        value={autoDjCfg.repeat || 'all'}
+                        onChange={(e) => setAutoDjCfg({ ...autoDjCfg, repeat: e.target.value })}
+                        className="glass-input w-full"
+                      >
+                        <option value="all">{isFa ? 'تکرار کل لیست (All)' : 'Repeat All'}</option>
+                        <option value="one">{isFa ? 'تکرار یک ترک (One)' : 'Repeat One'}</option>
+                        <option value="none">{isFa ? 'بدون تکرار (None)' : 'No Repeat'}</option>
+                      </select>
+                    </div>
+                  </>
+                )}
 
-                <div>
-                  <label className="block text-slate-400 mb-1">{isFa ? 'حالت تکرار (Repeat)' : 'Repeat Mode'}</label>
-                  <select
-                    value={autoDjCfg.repeat || 'all'}
-                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, repeat: e.target.value })}
-                    className="glass-input w-full"
-                  >
-                    <option value="all">{isFa ? 'تکرار کل لیست (All)' : 'Repeat All'}</option>
-                    <option value="one">{isFa ? 'تکرار یک ترک (One)' : 'Repeat One'}</option>
-                    <option value="none">{isFa ? 'بدون تکرار (None)' : 'No Repeat'}</option>
-                  </select>
-                </div>
+                {autoDjCfg.autoDjSource === 'radio' && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-slate-400 mb-1">{isFa ? 'انتخاب ایستگاه رادیو' : 'Select Radio Station'}</label>
+                    <select
+                      value={autoDjCfg.autoDjRadioUrl || ''}
+                      onChange={(e) => setAutoDjCfg({ ...autoDjCfg, autoDjRadioUrl: e.target.value })}
+                      className="glass-input w-full"
+                    >
+                      <option value="">{isFa ? 'انتخاب ایستگاه رادیو...' : 'Select radio station...'}</option>
+                      {radios.map((r) => (
+                        <option key={r.id} value={r.url}>{r.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {autoDjCfg.autoDjSource === 'local' && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-slate-400 mb-1">
+                      {isFa ? 'انتخاب فایل لوکال (پخش و تکرار مداوم)' : 'Select Local File (Continuous Repeat)'}
+                    </label>
+                    <select
+                      value={autoDjCfg.autoDjLocalFileUrl || ''}
+                      onChange={(e) => {
+                        const f = audioFiles.find((x) => `/api/music/stream/${x.filename}` === e.target.value);
+                        setAutoDjCfg({
+                          ...autoDjCfg,
+                          autoDjLocalFileUrl: e.target.value,
+                          autoDjLocalFileName: f ? f.original_name : '',
+                        });
+                      }}
+                      className="glass-input w-full"
+                    >
+                      <option value="">{isFa ? 'انتخاب فایل صوتی آپلود شده...' : 'Select uploaded audio file...'}</option>
+                      {audioFiles.map((f) => (
+                        <option key={f.id} value={`/api/music/stream/${f.filename}`}>
+                          {f.original_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-slate-400 mb-1">
@@ -601,14 +724,16 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
               </div>
 
               <div className="space-y-2 pt-1 text-slate-300">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(autoDjCfg.shuffle)}
-                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, shuffle: e.target.checked })}
-                  />
-                  {isFa ? 'پخش تصادفی (Shuffle)' : 'Shuffle playback'}
-                </label>
+                {(autoDjCfg.autoDjSource || 'playlist') === 'playlist' && (
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(autoDjCfg.shuffle)}
+                      onChange={(e) => setAutoDjCfg({ ...autoDjCfg, shuffle: e.target.checked })}
+                    />
+                    {isFa ? 'پخش تصادفی (Shuffle)' : 'Shuffle playback'}
+                  </label>
+                )}
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"

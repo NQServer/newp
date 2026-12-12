@@ -19,7 +19,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ lang = 'en',
   const [newPlName, setNewPlName] = useState('');
   const [trackTitle, setTrackTitle] = useState('');
   const [trackUrl, setTrackUrl] = useState('');
-  const [trackType, setTrackType] = useState<'youtube' | 'radio' | 'direct'>('youtube');
+  const [trackType, setTrackType] = useState<'youtube' | 'radio' | 'direct' | 'local'>('youtube');
 
   const [radios, setRadios] = useState<any[]>([]);
   const [radName, setRadName] = useState('');
@@ -205,20 +205,48 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ lang = 'en',
                   placeholder={isFa ? 'عنوان آهنگ' : 'Track title'}
                   className="glass-input py-2 text-xs"
                 />
-                <input
-                  type="url"
-                  value={trackUrl}
-                  onChange={(e) => setTrackUrl(e.target.value)}
-                  placeholder={isFa ? 'لینک YouTube / SoundCloud / MP3' : 'YouTube / SoundCloud / MP3 URL'}
-                  className="glass-input py-2 text-xs sm:col-span-2"
-                  dir="ltr"
-                  required
-                />
+                {trackType === 'local' ? (
+                  <select
+                    value={trackUrl}
+                    onChange={(e) => {
+                      const f = audioFiles.find((x) => `/api/music/stream/${x.filename}` === e.target.value);
+                      setTrackUrl(e.target.value);
+                      if (f && !trackTitle) setTrackTitle(f.original_name);
+                    }}
+                    className="glass-input py-2 text-xs sm:col-span-2"
+                    required
+                  >
+                    <option value="">{isFa ? 'انتخاب فایل صوتی آپلود شده...' : 'Select uploaded local audio...'}</option>
+                    {audioFiles.map((f) => (
+                      <option key={f.id} value={`/api/music/stream/${f.filename}`}>
+                        {f.original_name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="url"
+                    value={trackUrl}
+                    onChange={(e) => setTrackUrl(e.target.value)}
+                    placeholder={isFa ? 'لینک YouTube / SoundCloud / MP3' : 'YouTube / SoundCloud / MP3 URL'}
+                    className="glass-input py-2 text-xs sm:col-span-2"
+                    dir="ltr"
+                    required
+                  />
+                )}
                 <div className="flex gap-2">
-                  <select value={trackType} onChange={(e) => setTrackType(e.target.value as any)} className="glass-input py-2 text-xs">
+                  <select
+                    value={trackType}
+                    onChange={(e) => {
+                      setTrackType(e.target.value as any);
+                      setTrackUrl('');
+                    }}
+                    className="glass-input py-2 text-xs"
+                  >
                     <option value="youtube">YouTube</option>
                     <option value="radio">Radio</option>
                     <option value="direct">MP3</option>
+                    <option value="local">{isFa ? 'فایل لوکال' : 'Local File'}</option>
                   </select>
                   <button type="submit" className="btn-primary py-2 px-3 text-xs"><Plus className="w-4 h-4" /></button>
                 </div>

@@ -15,7 +15,7 @@ import {
   getClientInfo,
 } from '@honeybbq/teamspeak-client';
 import { config } from '../config';
-import { db } from '../db/database';
+import { db, audioDir } from '../db/database';
 import { normalizeHostAndPort, escapeTS } from './queryClient';
 import { teaSpeak } from './connector';
 
@@ -300,10 +300,10 @@ function buildAudioFilterChain(volFloat: string, eq?: AudioEqOptions): string {
   });
 
   if (eq?.loudnorm) {
-    filters.push('dynaudnorm=f=150:g=15');
+    filters.push('alimiter=level_in=1:level_out=1:limit=0.95:attack=5:release=50');
   }
   filters.push(`volume=${volFloat}`);
-  filters.push('aresample=48000:async=1:first_pts=0');
+  filters.push('aresample=48000:first_pts=0');
   return filters.join(',');
 }
 
@@ -601,6 +601,14 @@ class VoiceClientManager extends EventEmitter {
   }
 
   public async resolveStreamUrl(url: string, useYtDlp = true): Promise<string> {
+    const streamMatch = url.match(/\/api\/music\/stream\/([^/?#]+)/i);
+    if (streamMatch) {
+      const localPath = path.join(audioDir, path.basename(decodeURIComponent(streamMatch[1])));
+      if (fs.existsSync(localPath)) {
+        return localPath;
+      }
+    }
+
     const isYt =
       useYtDlp &&
       /youtube\.com|youtu\.be|soundcloud\.com|twitch\.tv|spotify\.com/i.test(url);
@@ -664,7 +672,7 @@ class VoiceClientManager extends EventEmitter {
       '-analyzeduration',
       '1000000',
       ...(isHttp
-        ? ['-reconnect', '1', '-reconnect_at_eof', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5']
+        ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5']
         : []),
       '-i',
       streamUrl,
@@ -700,10 +708,12 @@ class VoiceClientManager extends EventEmitter {
     const demuxer = new OggOpusDemuxer();
     proc.stdout?.on('data', (chunk: Buffer) => {
       demuxer.push(chunk, (packet) => {
-        if (session.frameQueue.length < 400) {
-          session.frameQueue.push(packet);
-        }
+        session.frameQueue.push(packet);
       });
+      // Apply real stream backpressure instead of dropping packets
+      if (session.frameQueue.length >= 250 && proc.stdout && !proc.stdout.isPaused()) {
+        proc.stdout.pause();
+      }
     });
 
     proc.on('close', (code) => {
@@ -746,6 +756,13 @@ class VoiceClientManager extends EventEmitter {
             } catch {
               // Ignore transient UDP send error
             }
+          }
+          if (
+            session.ffmpegProc?.stdout &&
+            session.ffmpegProc.stdout.isPaused() &&
+            session.frameQueue.length < 100
+          ) {
+            session.ffmpegProc.stdout.resume();
           }
         }
       } else {

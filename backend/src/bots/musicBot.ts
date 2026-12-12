@@ -31,8 +31,11 @@ export interface MusicBotConfig {
   reconnectDelaySec?: number;
   resolveWithYtDlp?: boolean;
   autoDjEnabled: boolean;
+  autoDjSource?: 'playlist' | 'radio' | 'local';
   autoDjPlaylistId: string;
   autoDjRadioUrl?: string;
+  autoDjLocalFileUrl?: string;
+  autoDjLocalFileName?: string;
   autoPauseWhenEmpty: boolean;
   emptyPauseDelaySec?: number;
   autoResumeOnJoin: boolean;
@@ -93,19 +96,20 @@ export function getAllMusicRuntimeStates(): MusicRuntimeState[] {
   return Array.from(runtimeStates.values());
 }
 
-export function resolvePlaylistId(playlistId?: string): string {
-  if (playlistId) return playlistId;
-  const def = db
-    .prepare('SELECT id FROM playlists WHERE is_autodj_default = 1 LIMIT 1')
-    .get() as { id: string } | undefined;
-  return def?.id || 'pl_autodj_default';
+export function getEffectiveAutoDjSource(cfg: MusicBotConfig): 'playlist' | 'radio' | 'local' {
+  if (cfg.autoDjSource === 'radio' || cfg.autoDjSource === 'local' || cfg.autoDjSource === 'playlist') {
+    return cfg.autoDjSource;
+  }
+  if (!cfg.autoDjPlaylistId && cfg.autoDjLocalFileUrl) return 'local';
+  if (!cfg.autoDjPlaylistId && cfg.autoDjRadioUrl) return 'radio';
+  return 'playlist';
 }
 
 export function getPlaylistTracks(playlistId?: string) {
-  const pid = resolvePlaylistId(playlistId);
+  if (!playlistId) return [];
   return db
     .prepare('SELECT * FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC')
-    .all(pid) as any[];
+    .all(playlistId) as any[];
 }
 
 export function formatMusicBotNickname(
@@ -163,24 +167,37 @@ export async function playTrackOnTeaSpeak(
     },
     onTrackEnd: () => {
       if (state.autoDjActive) {
+        const srcMode = getEffectiveAutoDjSource(cfg);
         if (cfg.repeat === 'one' && state.currentTrack) {
           playTrackOnTeaSpeak(botId, cfg, state.currentTrack).catch(() => {});
           return;
         }
-        const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
-        if (tracks.length > 0) {
-          if (cfg.repeat === 'none' && !cfg.shuffle && state.queueIndex >= tracks.length - 1) {
-            state.isPlaying = false;
-            state.isPaused = false;
-            syncBotNicknameOnServer(botId, cfg, null, 'stopped').catch(() => {});
+        if (srcMode === 'local' && cfg.autoDjLocalFileUrl) {
+          if (cfg.repeat !== 'none') {
+            playTrackOnTeaSpeak(botId, cfg, {
+              id: 'local_loop',
+              title: cfg.autoDjLocalFileName || 'Local Audio',
+              artist: '',
+              url: cfg.autoDjLocalFileUrl,
+              source_type: 'local',
+            }).catch(() => {});
             return;
           }
-          controlMusicBot(botId, cfg, 'next').catch(() => {});
-          return;
-        }
-        if (cfg.autoDjRadioUrl) {
+        } else if (srcMode === 'radio' && cfg.autoDjRadioUrl) {
           controlMusicBot(botId, cfg, 'radio', { url: cfg.autoDjRadioUrl }).catch(() => {});
           return;
+        } else if (srcMode === 'playlist') {
+          const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
+          if (tracks.length > 0) {
+            if (cfg.repeat === 'none' && !cfg.shuffle && state.queueIndex >= tracks.length - 1) {
+              state.isPlaying = false;
+              state.isPaused = false;
+              syncBotNicknameOnServer(botId, cfg, null, 'stopped').catch(() => {});
+              return;
+            }
+            controlMusicBot(botId, cfg, 'next').catch(() => {});
+            return;
+          }
         }
       }
       state.isPlaying = false;
@@ -243,13 +260,16 @@ export async function controlMusicBot(
         });
         break;
       }
-      const plId = payload?.playlistId || cfg.autoDjPlaylistId;
-      const tracks = getPlaylistTracks(plId);
-      if (tracks.length > 0) {
-        const idx = typeof payload?.index === 'number' ? payload.index : state.queueIndex % tracks.length;
-        state.queueIndex = idx;
-        await playTrackOnTeaSpeak(botId, cfg, tracks[idx]);
-      } else if (cfg.autoDjRadioUrl) {
+      const srcMode = payload?.playlistId ? 'playlist' : getEffectiveAutoDjSource(cfg);
+      if (srcMode === 'local' && cfg.autoDjLocalFileUrl) {
+        await playTrackOnTeaSpeak(botId, cfg, {
+          id: 'local_loop',
+          title: cfg.autoDjLocalFileName || 'Local Audio',
+          artist: '',
+          url: cfg.autoDjLocalFileUrl,
+          source_type: 'local',
+        });
+      } else if (srcMode === 'radio' && cfg.autoDjRadioUrl) {
         await playTrackOnTeaSpeak(botId, cfg, {
           id: 'radio',
           title: 'Live Radio',
@@ -257,6 +277,14 @@ export async function controlMusicBot(
           url: cfg.autoDjRadioUrl,
           source_type: 'radio',
         });
+      } else {
+        const plId = payload?.playlistId || cfg.autoDjPlaylistId;
+        const tracks = getPlaylistTracks(plId);
+        if (tracks.length > 0) {
+          const idx = typeof payload?.index === 'number' ? payload.index : state.queueIndex % tracks.length;
+          state.queueIndex = idx;
+          await playTrackOnTeaSpeak(botId, cfg, tracks[idx]);
+        }
       }
       break;
     }
@@ -447,13 +475,19 @@ export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise
 
   // Auto-DJ: start playing if active & idle
   if (state.autoDjActive && !state.isPlaying && !state.isPaused) {
-    const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
-    if (tracks.length > 0) {
+    const srcMode = getEffectiveAutoDjSource(cfg);
+    if (srcMode === 'local' && cfg.autoDjLocalFileUrl) {
       await controlMusicBot(botId, cfg, 'play');
-      return `Auto-DJ playing: ${state.currentTrack?.title || 'track'}`;
-    } else if (cfg.autoDjRadioUrl) {
+      return `Auto-DJ playing local file: ${cfg.autoDjLocalFileName || 'Local Audio'}`;
+    } else if (srcMode === 'radio' && cfg.autoDjRadioUrl) {
       await controlMusicBot(botId, cfg, 'radio', { url: cfg.autoDjRadioUrl });
       return `Auto-DJ playing radio`;
+    } else if (srcMode === 'playlist') {
+      const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
+      if (tracks.length > 0) {
+        await controlMusicBot(botId, cfg, 'play');
+        return `Auto-DJ playing: ${state.currentTrack?.title || 'track'}`;
+      }
     }
   }
 
