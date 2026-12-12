@@ -51,6 +51,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
   const [editCfg, setEditCfg] = useState<any>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [quickUrls, setQuickUrls] = useState<Record<string, string>>({});
 
   const loadData = async () => {
     const [st, pl, rd] = await Promise.all([
@@ -293,13 +294,33 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                 </select>
               </div>
 
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={quickUrls[bot.id] || ''}
+                  onChange={(e) => setQuickUrls({ ...quickUrls, [bot.id]: e.target.value })}
+                  placeholder="لینک مستقیم YouTube / Radio / MP3 برای پخش فوری..."
+                  className="glass-input flex-1 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = (quickUrls[bot.id] || '').trim();
+                    if (u) sendControl(bot.id, 'play', { url: u, title: u });
+                  }}
+                  className="btn-secondary py-1.5 px-3 text-xs shrink-0"
+                >
+                  پخش لینک
+                </button>
+              </div>
+
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5">
                   <button onClick={() => sendControl(bot.id, 'prev')} className="btn-secondary p-2 rounded-lg">
                     <SkipBack className="w-4 h-4" />
                   </button>
                   <button
-                    onClick={() => sendControl(bot.id, st.isPlaying || st.isPaused ? 'pause' : 'play', { playlistId: bot.config?.autoDjPlaylistId })}
+                    onClick={() => sendControl(bot.id, st.isPlaying ? 'pause' : st.isPaused ? 'resume' : 'play', { playlistId: bot.config?.autoDjPlaylistId })}
                     className="btn-primary p-2.5 rounded-lg"
                   >
                     {st.isPlaying && !st.isPaused ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
@@ -368,6 +389,37 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1">رمز سرور (اختیاری)</label>
+                <input
+                  type="password"
+                  value={editCfg.serverPassword || ''}
+                  onChange={(e) => setEditCfg({ ...editCfg, serverPassword: e.target.value })}
+                  placeholder="در صورت داشتن پسورد سرور"
+                  className="glass-input w-full"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">رمز چنل (اختیاری)</label>
+                <input
+                  type="password"
+                  value={editCfg.channelPassword || ''}
+                  onChange={(e) => setEditCfg({ ...editCfg, channelPassword: e.target.value })}
+                  placeholder="در صورت داشتن پسورد چنل"
+                  className="glass-input w-full"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">سطح امنیت هویت (Security Level)</label>
+                <input
+                  type="number"
+                  min={8}
+                  max={20}
+                  value={editCfg.securityLevel ?? 8}
+                  onChange={(e) => setEditCfg({ ...editCfg, securityLevel: Number(e.target.value) })}
+                  className="glass-input w-full"
+                />
+              </div>
               <div>
                 <label className="block text-slate-400 mb-1">نام پایه بات (Nickname)</label>
                 <input

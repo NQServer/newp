@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { config } from '../config';
 import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { db, encryptSecret } from '../db/database';
@@ -173,6 +176,24 @@ router.post('/panel-apikeys', (req, res) => {
 router.delete('/panel-apikeys/:id', (req, res) => {
   db.prepare('DELETE FROM panel_api_keys WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
+});
+
+
+router.get('/yt-cookies', (_req, res) => {
+  const cookieFile = path.join(path.dirname(config.dbPath), 'yt-cookies.txt');
+  const exists = fs.existsSync(cookieFile);
+  res.json({ configured: exists, size: exists ? fs.statSync(cookieFile).size : 0 });
+});
+
+router.post('/yt-cookies', (req, res) => {
+  const { content = '' } = req.body || {};
+  const cookieFile = path.join(path.dirname(config.dbPath), 'yt-cookies.txt');
+  if (!String(content).trim()) {
+    if (fs.existsSync(cookieFile)) fs.unlinkSync(cookieFile);
+    return res.json({ ok: true, configured: false });
+  }
+  fs.writeFileSync(cookieFile, String(content), 'utf8');
+  res.json({ ok: true, configured: true });
 });
 
 export default router;

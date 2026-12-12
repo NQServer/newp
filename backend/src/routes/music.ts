@@ -44,6 +44,9 @@ router.post('/:botId/spawn', async (req, res) => {
       botId: bot.id,
       nickname: cfg.idleNickname || cfg.nickname || bot.name,
       channelId: cfg.channelId,
+      channelPassword: cfg.channelPassword,
+      serverPassword: cfg.serverPassword,
+      securityLevel: cfg.securityLevel,
       identityString: cfg.identityString,
       onDisconnected: (reason) => {
         botEngine.log(bot.id, 'warn', `[${bot.name}] Client disconnected: ${reason}`);

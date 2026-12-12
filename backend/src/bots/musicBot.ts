@@ -8,6 +8,9 @@ export interface MusicBotConfig {
   identityString?: string;
   shouldBeConnected?: boolean;
   channelId: string;
+  channelPassword?: string;
+  serverPassword?: string;
+  securityLevel?: number;
   nickname: string;
   idleNickname?: string;
   playingNameTemplate?: string;
@@ -284,6 +287,9 @@ export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise
           botId,
           nickname: cfg.idleNickname || cfg.nickname || 'Jacob Music',
           channelId: cfg.channelId,
+          channelPassword: cfg.channelPassword,
+          serverPassword: cfg.serverPassword,
+          securityLevel: cfg.securityLevel,
           identityString: cfg.identityString,
         });
         const nextCfg: MusicBotConfig = {

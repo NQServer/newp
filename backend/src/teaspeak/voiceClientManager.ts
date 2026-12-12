@@ -8,6 +8,9 @@ import {
   clientMove,
   listChannels,
 } from '@honeybbq/teamspeak-client';
+import fs from 'fs';
+import path from 'path';
+import { config } from '../config';
 import { teaSpeak } from './connector';
 import { normalizeHostAndPort, escapeTS } from './queryClient';
 
@@ -117,6 +120,9 @@ class VoiceClientManager extends EventEmitter {
     botId: string;
     nickname: string;
     channelId?: string;
+    channelPassword?: string;
+    serverPassword?: string;
+    securityLevel?: number;
     identityString?: string;
     onDisconnected?: (reason: string) => void;
     onTextMessage?: (msg: { invokerId: string; invokerName: string; message: string }) => void;
@@ -133,12 +139,13 @@ class VoiceClientManager extends EventEmitter {
     const voicePort = profile.voicePort || norm.parsedVoicePort || 9987;
     const address = `${norm.host}:${voicePort}`;
 
-    let identity = generateIdentity(8);
+    const secLevel = Math.max(8, Math.min(20, opts.securityLevel || 8));
+    let identity = generateIdentity(secLevel);
     if (opts.identityString) {
       try {
         identity = identityFromString(opts.identityString);
       } catch {
-        identity = generateIdentity(8);
+        identity = generateIdentity(secLevel);
       }
     }
     const idAny = identity as any;
@@ -158,7 +165,9 @@ class VoiceClientManager extends EventEmitter {
 
     const nick = (opts.nickname || 'Jacob Bot').slice(0, 30);
     const client = new Client(identity, address, nick, {
+      serverPassword: opts.serverPassword || undefined,
       defaultChannel: defaultChannelName,
+      defaultChannelPassword: opts.channelPassword || undefined,
     });
 
     const session: VoiceBotSession = {
@@ -257,11 +266,13 @@ class VoiceClientManager extends EventEmitter {
       /youtube\.com|youtu\.be|soundcloud\.com|twitch\.tv|spotify\.com/i.test(url);
     if (!isYt) return url;
 
-    const { stdout } = await execFileAsync(
-      'yt-dlp',
-      ['-f', 'bestaudio/best', '-g', '--no-playlist', url],
-      { timeout: 25000 }
-    );
+    const cookieFile = path.join(path.dirname(config.dbPath), 'yt-cookies.txt');
+    const ytArgs = ['-f', 'bestaudio/best', '-g', '--no-playlist'];
+    if (fs.existsSync(cookieFile)) {
+      ytArgs.push('--cookies', cookieFile);
+    }
+    ytArgs.push(url);
+    const { stdout } = await execFileAsync('yt-dlp', ytArgs, { timeout: 25000 });
     const resolved = stdout
       .trim()
       .split('\n')
