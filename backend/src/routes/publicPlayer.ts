@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { db } from '../db/database';
 import { botEngine } from '../bots/botEngine';
-import { controlMusicBot, getMusicRuntimeState, MusicBotConfig } from '../bots/musicBot';
+import { applyLiveMusicConfig, controlMusicBot, getMusicRuntimeState, MusicBotConfig } from '../bots/musicBot';
 
 const router = Router();
 
@@ -120,13 +120,24 @@ router.get('/:slug/state', requirePlayerAuth, (req: PlayerRequest, res) => {
   res.json({
     botName: cfg.nickname || bot.name,
     state,
+    audioConfig: {
+      audioQuality: cfg.audioQuality || 'high',
+      eqPreset: cfg.eqPreset || 'flat',
+      eqBass: Number(cfg.eqBass ?? 0),
+      eqLowMid: Number(cfg.eqLowMid ?? 0),
+      eqMid: Number(cfg.eqMid ?? 0),
+      eqHighMid: Number(cfg.eqHighMid ?? 0),
+      eqTreble: Number(cfg.eqTreble ?? 0),
+      loudnorm: cfg.loudnorm ?? true,
+      maxVolume: cfg.maxVolume ?? 100,
+    },
     defaultPlaylistId: cfg.autoDjPlaylistId || '',
     playlists: withTracks,
     radios,
   });
 });
 
-const ALLOWED_ACTIONS = new Set(['play', 'radio', 'pause', 'resume', 'stop', 'next', 'prev', 'volume']);
+const ALLOWED_ACTIONS = new Set(['play', 'radio', 'pause', 'resume', 'stop', 'next', 'prev', 'volume', 'audio']);
 
 router.post('/:slug/control', requirePlayerAuth, async (req: PlayerRequest, res) => {
   const bot = req.playerBot!;
@@ -138,6 +149,26 @@ router.post('/:slug/control', requirePlayerAuth, async (req: PlayerRequest, res)
   }
 
   try {
+    if (action === 'audio') {
+      const clampDb = (v: any) => Math.max(-12, Math.min(12, Number(v) || 0));
+      const allowedQualities = new Set(['low', 'medium', 'high', 'studio']);
+      const nextCfg: MusicBotConfig = {
+        ...cfg,
+        audioQuality: allowedQualities.has(payload?.audioQuality) ? payload.audioQuality : (cfg.audioQuality || 'high'),
+        eqPreset: String(payload?.eqPreset || cfg.eqPreset || 'flat'),
+        eqBass: clampDb(payload?.eqBass ?? cfg.eqBass),
+        eqLowMid: clampDb(payload?.eqLowMid ?? cfg.eqLowMid),
+        eqMid: clampDb(payload?.eqMid ?? cfg.eqMid),
+        eqHighMid: clampDb(payload?.eqHighMid ?? cfg.eqHighMid),
+        eqTreble: clampDb(payload?.eqTreble ?? cfg.eqTreble),
+        loudnorm: typeof payload?.loudnorm === 'boolean' ? payload.loudnorm : (cfg.loudnorm ?? true),
+      };
+      db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(JSON.stringify(nextCfg), bot.id);
+      await applyLiveMusicConfig(bot.id, cfg, nextCfg);
+      const state = getMusicRuntimeState(bot.id, nextCfg);
+      return res.json({ state });
+    }
+
     const state = await controlMusicBot(bot.id, cfg, action, payload);
     res.json({ state });
   } catch (err: any) {

@@ -140,6 +140,11 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
           autoPauseWhenEmpty: true,
           emptyPauseDelaySec: 15,
           autoResumeOnJoin: true,
+          resumeDelaySec: 1,
+          pauseWhenAllMuted: false,
+          autoStopAfterPausedMin: 0,
+          resumeFromExactPosition: true,
+          prebufferFrames: 8,
           chatCommandsEnabled: true,
           commandPrefix: '!',
           shuffle: true,
@@ -426,6 +431,11 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                         autoPauseWhenEmpty: bot.config?.autoPauseWhenEmpty ?? true,
                         emptyPauseDelaySec: bot.config?.emptyPauseDelaySec ?? 15,
                         autoResumeOnJoin: bot.config?.autoResumeOnJoin ?? true,
+                        resumeDelaySec: bot.config?.resumeDelaySec ?? 1,
+                        pauseWhenAllMuted: bot.config?.pauseWhenAllMuted ?? false,
+                        autoStopAfterPausedMin: bot.config?.autoStopAfterPausedMin ?? 0,
+                        resumeFromExactPosition: bot.config?.resumeFromExactPosition ?? true,
+                        prebufferFrames: bot.config?.prebufferFrames ?? 8,
                       });
                     }}
                     className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition ${
@@ -520,7 +530,11 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                     min={0}
                     max={bot.config?.maxVolume ?? 100}
                     value={st.volume}
-                    onChange={(e) => sendControl(bot.id, 'volume', { volume: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setStates((prev) => prev.map((s) => (s.botId === bot.id ? { ...s, volume: v } : s)));
+                      sendControl(bot.id, 'volume', { volume: v });
+                    }}
                     className="w-24 accent-cyan-400"
                   />
                   <span className="text-xs text-slate-300 w-8">{st.volume}%</span>
@@ -721,6 +735,47 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                     className="glass-input w-full"
                   />
                 </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    {isFa ? 'تاخیر ادامه پخش هنگام ورود (ثانیه)' : 'Resume Delay on Join (sec)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={30}
+                    value={autoDjCfg.resumeDelaySec ?? 1}
+                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, resumeDelaySec: Number(e.target.value) })}
+                    className="glass-input w-full"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    {isFa ? 'توقف کامل بعد از مکث (دقیقه، ۰=غیرفعال)' : 'Auto-Stop After Paused (min, 0=off)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={autoDjCfg.autoStopAfterPausedMin ?? 0}
+                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, autoStopAfterPausedMin: Number(e.target.value) })}
+                    className="glass-input w-full"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    {isFa ? 'بافر ضدلگ (فریم ۲۰ms، پیش‌فرض ۸)' : 'Jitter Pre-Buffer (4-25 frames)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={4}
+                    max={25}
+                    value={autoDjCfg.prebufferFrames ?? 8}
+                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, prebufferFrames: Number(e.target.value) })}
+                    className="glass-input w-full"
+                  />
+                </div>
               </div>
 
               <div className="space-y-2 pt-1 text-slate-300">
@@ -745,10 +800,26 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
+                    checked={Boolean(autoDjCfg.pauseWhenAllMuted)}
+                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, pauseWhenAllMuted: e.target.checked })}
+                  />
+                  {isFa ? 'توقف خودکار وقتی همه شنونده‌ها میوت (Output Muted) هستند' : 'Auto-pause when all listeners are output-muted'}
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
                     checked={Boolean(autoDjCfg.autoResumeOnJoin)}
                     onChange={(e) => setAutoDjCfg({ ...autoDjCfg, autoResumeOnJoin: e.target.checked })}
                   />
                   {isFa ? 'ادامه خودکار با ورود کاربر به چنل' : 'Auto-resume when a listener joins'}
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={autoDjCfg.resumeFromExactPosition ?? true}
+                    onChange={(e) => setAutoDjCfg({ ...autoDjCfg, resumeFromExactPosition: e.target.checked })}
+                  />
+                  {isFa ? 'ادامه از ثانیه دقیق توقف (در صورت قطع موقت استریم)' : 'Resume from exact paused position'}
                 </label>
               </div>
             </div>

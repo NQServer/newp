@@ -5,7 +5,7 @@ import { voiceClientManager } from '../teaspeak/voiceClientManager';
 import { BotRecord } from '../teaspeak/types';
 import { runClockBotTick, ClockBotConfig } from './clockBot';
 import { runCountBotTick, CountBotConfig } from './countBot';
-import { runAutoDjTick, controlMusicBot, getMusicRuntimeState, checkEmptyAndAutoPauseResume, MusicBotConfig } from './musicBot';
+import { runAutoDjTick, controlMusicBot, handleMusicBotTextMessage, checkEmptyAndAutoPauseResume, MusicBotConfig } from './musicBot';
 import {
   handleAutomationJoin,
   handleSupportChannelEnter,
@@ -78,47 +78,17 @@ export class BotEngine extends EventEmitter {
 
       const musicBots = this.listBots().filter((b) => b.enabled && b.type === 'music');
       for (const b of musicBots) {
-        const cfg = b.config as MusicBotConfig;
-        const prefix = cfg.commandPrefix || '!';
-        if (!cfg.chatCommandsEnabled || !msg.startsWith(prefix)) continue;
-
-        const parts = msg.slice(prefix.length).trim().split(/\s+/);
-        const cmd = (parts[0] || '').toLowerCase();
-        const arg = parts.slice(1).join(' ');
-        const target = cfg.teaspeakClientId || cfg.teaspeakBotId || cfg.channelId;
-        const inChannel = !(cfg.teaspeakClientId || cfg.teaspeakBotId);
-
-        try {
-          if ((cmd === 'play' || cmd === 'yt') && arg) {
-            await teaSpeak.sendMusicBotCommand(target, `yt ${arg}`, inChannel);
-          } else if (cmd === 'radio' && arg) {
-            await controlMusicBot(b.id, cfg, 'radio', { url: arg });
-          } else if (cmd === 'skip' || cmd === 'next') {
-            await controlMusicBot(b.id, cfg, 'next');
-          } else if (cmd === 'prev') {
-            await controlMusicBot(b.id, cfg, 'prev');
-          } else if (cmd === 'pause') {
-            await controlMusicBot(b.id, cfg, 'pause');
-          } else if (cmd === 'resume') {
-            await controlMusicBot(b.id, cfg, 'resume');
-          } else if (cmd === 'stop') {
-            await controlMusicBot(b.id, cfg, 'stop');
-          } else if ((cmd === 'vol' || cmd === 'volume') && arg) {
-            await controlMusicBot(b.id, cfg, 'volume', { volume: parseInt(arg, 10) });
-          } else if (cmd === 'mode' && (arg === 'voice' || arg === 'whisper')) {
-            await controlMusicBot(b.id, cfg, 'mode', { mode: arg });
-          } else if (cmd === 'np') {
-            const st = getMusicRuntimeState(b.id, cfg);
-            const npText = st.currentTrack ? `🎵 Now Playing: ${st.currentTrack.title}` : '⏹️ Nothing playing';
-            if (data.invokerid) {
-              await teaSpeak.sendTextMessage(1, data.invokerid, npText).catch(() => {});
-            }
-          } else if (cmd === 'autodj') {
-            await controlMusicBot(b.id, cfg, 'autodj');
-          }
-        } catch (err: any) {
-          this.log(b.id, 'error', `Chat command error: ${err.message}`);
-        }
+        if (!voiceClientManager.isConnected(b.id)) continue;
+        await handleMusicBotTextMessage(
+          b.id,
+          {
+            invokerId: String(data.invokerid || ''),
+            invokerName: String(data.invokername || ''),
+            message: msg,
+            targetMode: Number(data.targetmode || 2),
+          },
+          (level, text) => this.log(b.id, level, text)
+        ).catch(() => {});
       }
       this.emit('event', { type: 'textmessage', data });
     });

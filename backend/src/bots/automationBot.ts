@@ -270,18 +270,25 @@ export async function handleTempChannelEnter(
     .replace(/\{minutes\}/g, String(emptyMinutes));
 
   // Wait briefly after clientmove so TeaSpeak delivers the PM reliably
-  await new Promise((r) => setTimeout(r, 400));
-  let pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg).catch(() => false);
+  await new Promise((r) => setTimeout(r, 600));
+  // Prefer sending from a connected real Voice Client (never blocked by "Ignore ServerQuery")
+  let pmOk = await voiceClientManager.sendPrivateMessageFromAnyBot(event.clid, pmMsg).catch(() => false);
+  let via = pmOk ? 'bot_pm' : '';
   if (!pmOk) {
-    await new Promise((r) => setTimeout(r, 350));
-    pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg).catch(() => false);
+    pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, true).catch(() => false);
+    if (pmOk) via = 'sq_pm';
   }
   if (!pmOk) {
-    // Fallback to clientpoke so user always receives the password
-    await teaSpeak.pokeClient(event.clid, `Channel: ${chName} | Pass: ${password}`).catch(() => {});
+    await new Promise((r) => setTimeout(r, 400));
+    pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, true).catch(() => false);
+    if (pmOk) via = 'sq_pm_retry';
+  }
+  if (!pmOk) {
+    await teaSpeak.pokeClient(event.clid, `Channel: ${chName} | Pass: ${password}`, true).catch(() => {});
+    via = 'poked';
   }
 
-  return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password}, pm=${pmOk ? 'sent' : 'poked'})`;
+  return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password}, delivery=${via})`;
 }
 
 async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Promise<string | null> {

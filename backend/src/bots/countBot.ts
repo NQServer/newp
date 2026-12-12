@@ -72,16 +72,32 @@ export async function runCountBotTick(botId: string, cfg: CountBotConfig): Promi
       .replace(/\{percent\}/g, String(maxClients > 0 ? Math.round((onlineCount / maxClients) * 100) : 0));
 
   const nextName = formatStr(cfg.template || defaultTpl).slice(0, 40);
-  const prevName = lastCountNames.get(botId);
+  let prevName = lastCountNames.get(botId);
+
+  if (prevName === undefined) {
+    const chs = await teaSpeak.getChannelList().catch(() => []);
+    const cur = chs.find((ch) => String(ch.cid) === String(cfg.channelId));
+    if (cur?.channel_name === nextName && !cfg.updateDescription) {
+      lastCountNames.set(botId, nextName);
+      return `Unchanged ("${nextName}")`;
+    }
+    if (cur?.channel_name) {
+      prevName = cur.channel_name;
+    }
+  }
 
   if (nextName !== prevName) {
     const props: Record<string, string> = { channel_name: nextName };
     if (cfg.updateDescription && cfg.descriptionTemplate) {
       props.channel_description = formatStr(cfg.descriptionTemplate);
     }
-    const ok = await teaSpeak.editChannel(cfg.channelId, props);
-    if (!ok) {
-      throw new Error(`Failed to edit channel ${cfg.channelId}`);
+    const res = await teaSpeak.editChannelDetailed(cfg.channelId, props);
+    if (!res.ok) {
+      if (res.code === 771) {
+        lastCountNames.set(botId, nextName);
+        return `Unchanged ("${nextName}")`;
+      }
+      throw new Error(`Failed to edit channel ${cfg.channelId}: ${res.message} (code ${res.code})`);
     }
     lastCountNames.set(botId, nextName);
     return `Updated channel #${cfg.channelId} -> "${nextName}"`;

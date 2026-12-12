@@ -284,8 +284,19 @@ export class TeaSpeakConnector extends EventEmitter {
     return (res.data || []) as unknown as TeaSpeakClient[];
   }
 
+  public async editChannelDetailed(
+    cid: string | number,
+    props: Record<string, string | number>
+  ): Promise<{ ok: boolean; code: number; message: string }> {
+    let res = await this.runCommand('channeledit', { cid, ...props });
+    if (!res.ok && res.code !== 771 && this.queryClient?.isConnected()) {
+      res = await this.runCommand('channeledit', { cid, ...props }, true).catch(() => res);
+    }
+    return { ok: res.ok, code: res.code, message: res.message };
+  }
+
   public async editChannel(cid: string | number, props: Record<string, string | number>): Promise<boolean> {
-    const res = await this.runCommand('channeledit', { cid, ...props });
+    const res = await this.editChannelDetailed(cid, props);
     return res.ok;
   }
 
@@ -294,12 +305,24 @@ export class TeaSpeakConnector extends EventEmitter {
     return res.ok;
   }
 
-  public async sendTextMessage(targetMode: 1 | 2 | 3, target: string | number, msg: string): Promise<boolean> {
-    const res = await this.runCommand('sendtextmessage', {
-      targetmode: targetMode,
-      target,
-      msg,
-    });
+  public async sendTextMessage(
+    targetMode: 1 | 2 | 3,
+    target: string | number,
+    msg: string,
+    preferServerQuery = false
+  ): Promise<boolean> {
+    let res = await this.runCommand(
+      'sendtextmessage',
+      { targetmode: targetMode, target, msg },
+      preferServerQuery
+    );
+    if (!res.ok && !preferServerQuery && this.queryClient?.isConnected()) {
+      res = await this.runCommand(
+        'sendtextmessage',
+        { targetmode: targetMode, target, msg },
+        true
+      ).catch(() => res);
+    }
     return res.ok;
   }
 
@@ -313,8 +336,15 @@ export class TeaSpeakConnector extends EventEmitter {
     return res.ok;
   }
 
-  public async pokeClient(clid: string | number, msg: string): Promise<boolean> {
-    const res = await this.runCommand('clientpoke', { clid, msg });
+  public async pokeClient(
+    clid: string | number,
+    msg: string,
+    preferServerQuery = false
+  ): Promise<boolean> {
+    let res = await this.runCommand('clientpoke', { clid, msg }, preferServerQuery);
+    if (!res.ok && !preferServerQuery && this.queryClient?.isConnected()) {
+      res = await this.runCommand('clientpoke', { clid, msg }, true).catch(() => res);
+    }
     return res.ok;
   }
 

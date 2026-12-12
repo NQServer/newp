@@ -92,7 +92,19 @@ export async function runClockBotTick(botId: string, cfg: ClockBotConfig): Promi
   }
 
   const nextName = formatClockTemplate(cfg, online, max);
-  const prevName = lastClockNames.get(botId);
+  let prevName = lastClockNames.get(botId);
+
+  if (prevName === undefined) {
+    const chs = await teaSpeak.getChannelList().catch(() => []);
+    const cur = chs.find((ch) => String(ch.cid) === String(cfg.channelId));
+    if (cur?.channel_name === nextName && !cfg.updateDescription) {
+      lastClockNames.set(botId, nextName);
+      return `Unchanged ("${nextName}")`;
+    }
+    if (cur?.channel_name) {
+      prevName = cur.channel_name;
+    }
+  }
 
   if (nextName !== prevName) {
     const props: Record<string, string> = { channel_name: nextName };
@@ -103,9 +115,13 @@ export async function runClockBotTick(botId: string, cfg: ClockBotConfig): Promi
         max
       );
     }
-    const ok = await teaSpeak.editChannel(cfg.channelId, props);
-    if (!ok) {
-      throw new Error(`Failed to edit channel ${cfg.channelId}`);
+    const res = await teaSpeak.editChannelDetailed(cfg.channelId, props);
+    if (!res.ok) {
+      if (res.code === 771) {
+        lastClockNames.set(botId, nextName);
+        return `Unchanged ("${nextName}")`;
+      }
+      throw new Error(`Failed to edit channel ${cfg.channelId}: ${res.message} (code ${res.code})`);
     }
     lastClockNames.set(botId, nextName);
     return `Updated channel #${cfg.channelId} -> "${nextName}"`;

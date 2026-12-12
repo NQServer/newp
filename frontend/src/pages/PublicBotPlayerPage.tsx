@@ -13,6 +13,8 @@ import {
   LogOut,
   AlertCircle,
   Languages,
+  AudioWaveform,
+  Save,
 } from 'lucide-react';
 import { Lang } from '../i18n/translations';
 
@@ -21,6 +23,17 @@ interface PublicBotPlayerPageProps {
   lang?: Lang;
   setLang?: (l: Lang) => void;
 }
+
+const EQ_PRESET_VALUES: Record<string, [number, number, number, number, number]> = {
+  flat: [0, 0, 0, 0, 0],
+  bass_boost: [7, 4, 0, -1, 1],
+  vocal: [-2, 0, 4, 5, 2],
+  pop: [-1, 2, 4, 2, -1],
+  rock: [5, 2, -1, 3, 5],
+  electronic: [6, 3, -1, 2, 5],
+  treble_boost: [0, 0, 1, 4, 7],
+  soft: [2, 1, 0, -2, -3],
+};
 
 export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
   slug,
@@ -40,6 +53,18 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
   const [customUrl, setCustomUrl] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showEq, setShowEq] = useState(false);
+  const [eqCfg, setEqCfg] = useState<any>({
+    audioQuality: 'high',
+    eqPreset: 'flat',
+    eqBass: 0,
+    eqLowMid: 0,
+    eqMid: 0,
+    eqHighMid: 0,
+    eqTreble: 0,
+    loudnorm: true,
+  });
+  const [eqDirty, setEqDirty] = useState(false);
 
   const loadInfo = async () => {
     try {
@@ -77,6 +102,9 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
       const json = await res.json();
       if (res.ok) {
         setData(json);
+        if (json.audioConfig && !eqDirty) {
+          setEqCfg(json.audioConfig);
+        }
       }
     } catch {
       // Ignore transient poll errors
@@ -310,12 +338,28 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
               <input
                 type="range"
                 min={0}
-                max={100}
+                max={data.audioConfig?.maxVolume ?? 100}
                 value={st.volume ?? 50}
-                onChange={(e) => sendControl('volume', { volume: Number(e.target.value) })}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setData((prev: any) => prev ? { ...prev, state: { ...prev.state, volume: v } } : prev);
+                  sendControl('volume', { volume: v });
+                }}
                 className="w-28 accent-indigo-500"
               />
               <span className="text-xs text-slate-300 w-8 text-end">{st.volume ?? 50}%</span>
+              <button
+                type="button"
+                onClick={() => setShowEq((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1 transition ${
+                  showEq
+                    ? 'bg-indigo-500/25 border-indigo-400/50 text-indigo-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                <AudioWaveform className="w-3.5 h-3.5" />
+                {isFa ? 'اکولایزر' : 'EQ'}
+              </button>
             </div>
           </div>
 
@@ -341,6 +385,150 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
             </button>
           </form>
         </div>
+
+        {showEq && (
+          <div className="glass-card rounded-2xl p-5 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2 font-semibold text-indigo-300">
+                <AudioWaveform className="w-4 h-4" />
+                {isFa ? 'اکولایزر و کیفیت صدای این بات' : 'Bot Equalizer & Audio Quality'}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEqDirty(true);
+                    setEqCfg({
+                      ...eqCfg,
+                      eqPreset: 'flat',
+                      eqBass: 0,
+                      eqLowMid: 0,
+                      eqMid: 0,
+                      eqHighMid: 0,
+                      eqTreble: 0,
+                    });
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                >
+                  {isFa ? 'ریست' : 'Reset'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    await sendControl('audio', eqCfg);
+                    setEqDirty(false);
+                  }}
+                  className="btn-primary px-3 py-1.5 flex items-center gap-1"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {isFa ? 'اعمال صدا و اکولایزر' : 'Apply Audio & EQ'}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-slate-400 mb-1">{isFa ? 'کیفیت Opus' : 'Audio Quality'}</label>
+                <select
+                  value={eqCfg.audioQuality || 'high'}
+                  onChange={(e) => {
+                    setEqDirty(true);
+                    setEqCfg({ ...eqCfg, audioQuality: e.target.value });
+                  }}
+                  className="glass-input w-full"
+                >
+                  <option value="low">Low (64 kbps)</option>
+                  <option value="medium">Medium (96 kbps)</option>
+                  <option value="high">High (128 kbps)</option>
+                  <option value="studio">Studio Opus (192 kbps)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">{isFa ? 'پریست اکولایزر' : 'EQ Preset'}</label>
+                <select
+                  value={eqCfg.eqPreset || 'flat'}
+                  onChange={(e) => {
+                    const preset = e.target.value;
+                    const vals = EQ_PRESET_VALUES[preset] || [0, 0, 0, 0, 0];
+                    setEqDirty(true);
+                    setEqCfg({
+                      ...eqCfg,
+                      eqPreset: preset,
+                      eqBass: vals[0],
+                      eqLowMid: vals[1],
+                      eqMid: vals[2],
+                      eqHighMid: vals[3],
+                      eqTreble: vals[4],
+                    });
+                  }}
+                  className="glass-input w-full"
+                >
+                  <option value="flat">{isFa ? 'عادی (Flat)' : 'Flat (Default)'}</option>
+                  <option value="bass_boost">{isFa ? 'تقویت بیس (Bass Boost)' : 'Bass Boost'}</option>
+                  <option value="vocal">{isFa ? 'تمرکز روی صدا (Vocal)' : 'Vocal Clarity'}</option>
+                  <option value="pop">{isFa ? 'پاپ (Pop)' : 'Pop'}</option>
+                  <option value="rock">{isFa ? 'راک (Rock)' : 'Rock'}</option>
+                  <option value="electronic">{isFa ? 'الکترونیک (EDM)' : 'Electronic / EDM'}</option>
+                  <option value="treble_boost">{isFa ? 'شفافیت بالا (Treble)' : 'Treble Boost'}</option>
+                  <option value="soft">{isFa ? 'ملایم (Soft)' : 'Soft / Warm'}</option>
+                  <option value="custom">{isFa ? 'دستی (Custom)' : 'Custom'}</option>
+                </select>
+              </div>
+
+              <label className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer self-end">
+                <span className="text-slate-300">{isFa ? 'نرمال‌سازی صدا (Loudnorm)' : 'Loudnorm'}</span>
+                <input
+                  type="checkbox"
+                  checked={eqCfg.loudnorm ?? true}
+                  onChange={(e) => {
+                    setEqDirty(true);
+                    setEqCfg({ ...eqCfg, loudnorm: e.target.checked });
+                  }}
+                  className="w-4 h-4 accent-indigo-400"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-5 gap-2 text-center">
+              {[
+                { key: 'eqBass', label: '60Hz', sub: isFa ? 'بیس' : 'Bass' },
+                { key: 'eqLowMid', label: '230Hz', sub: isFa ? 'لو-مید' : 'Low-Mid' },
+                { key: 'eqMid', label: '910Hz', sub: isFa ? 'مید' : 'Mid' },
+                { key: 'eqHighMid', label: '3.6kHz', sub: isFa ? 'های-مید' : 'High-Mid' },
+                { key: 'eqTreble', label: '14kHz', sub: isFa ? 'تریبل' : 'Treble' },
+              ].map((band) => {
+                const val = Number(eqCfg[band.key] ?? 0);
+                return (
+                  <div key={band.key} className="p-2 rounded-xl bg-slate-900/70 border border-slate-800/80 space-y-1.5">
+                    <div className="font-semibold text-white">{band.label}</div>
+                    <div className="text-[10px] text-slate-400">{band.sub}</div>
+                    <input
+                      type="range"
+                      min={-12}
+                      max={12}
+                      step={1}
+                      value={val}
+                      onChange={(e) => {
+                        setEqDirty(true);
+                        setEqCfg({
+                          ...eqCfg,
+                          eqPreset: 'custom',
+                          [band.key]: Number(e.target.value),
+                        });
+                      }}
+                      className="w-full accent-indigo-400"
+                    />
+                    <div className="font-mono text-indigo-300">
+                      {val > 0 ? `+${val}dB` : `${val}dB`}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="space-y-4">
           <h2 className="text-sm font-semibold text-white flex items-center gap-2">

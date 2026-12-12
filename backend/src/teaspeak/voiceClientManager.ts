@@ -277,7 +277,7 @@ const EQ_PRESETS: Record<string, [number, number, number, number, number]> = {
   soft: [2, 1, 0, -2, -3],
 };
 
-function buildAudioFilterChain(volFloat: string, eq?: AudioEqOptions): string {
+function buildAudioFilterChain(eq?: AudioEqOptions): string {
   const filters: string[] = [];
   const preset = eq?.eqPreset || 'flat';
   const bands: [number, number, number, number, number] =
@@ -302,9 +302,20 @@ function buildAudioFilterChain(volFloat: string, eq?: AudioEqOptions): string {
   if (eq?.loudnorm) {
     filters.push('alimiter=level_in=1:level_out=1:limit=0.95:attack=5:release=50');
   }
-  filters.push(`volume=${volFloat}`);
   filters.push('aresample=48000:first_pts=0');
   return filters.join(',');
+}
+
+function scalePcmVolume(pcm: Buffer, volumePct: number): Buffer {
+  const gain = Math.max(0, Math.min(1, volumePct / 100));
+  if (Math.abs(gain - 1) < 0.005) return pcm;
+  const out = Buffer.allocUnsafe(pcm.length);
+  for (let i = 0; i + 1 < pcm.length; i += 2) {
+    const sample = pcm.readInt16LE(i);
+    const scaled = Math.max(-32768, Math.min(32767, Math.round(sample * gain)));
+    out.writeInt16LE(scaled, i);
+  }
+  return out;
 }
 
 export interface VoiceBotSession {
@@ -313,13 +324,16 @@ export interface VoiceBotSession {
   clid: string;
   identityString: string;
   connected: boolean;
-  ffmpegProc: ChildProcess | null;
+  decoderProc: ChildProcess | null;
+  encoderProc: ChildProcess | null;
   frameQueue: Buffer[];
   senderTimer: NodeJS.Timeout | null;
   pacerActive: boolean;
   paused: boolean;
   manualStop: boolean;
   volume: number;
+  playedMs: number;
+  prebufferFrames: number;
   currentUrl: string;
   quality: 'low' | 'medium' | 'high' | 'studio';
   onTrackEnd?: () => void;
@@ -379,7 +393,7 @@ class VoiceClientManager extends EventEmitter {
     identityString?: string;
     onLog?: (msg: string) => void;
     onDisconnected?: (reason: string) => void;
-    onTextMessage?: (msg: { invokerId: string; invokerName: string; message: string }) => void;
+    onTextMessage?: (msg: { invokerId: string; invokerName: string; message: string; targetMode?: number }) => void;
     onChannelActivity?: () => void;
   }): Promise<{ clid: string; identityString: string }> {
     await this.disconnectBotClient(opts.botId).catch(() => {});
@@ -448,13 +462,16 @@ class VoiceClientManager extends EventEmitter {
       clid: '',
       identityString: exportedIdentity,
       connected: false,
-      ffmpegProc: null,
+      decoderProc: null,
+      encoderProc: null,
       frameQueue: [],
       senderTimer: null,
       pacerActive: false,
       paused: false,
       manualStop: false,
       volume: 50,
+      playedMs: 0,
+      prebufferFrames: 8,
       currentUrl: '',
       quality: 'high',
     };
@@ -478,15 +495,28 @@ class VoiceClientManager extends EventEmitter {
       opts.onDisconnected?.(err?.message || 'Disconnected');
     });
 
-    client.on('textMessage', (msg: any) => {
-      if (opts.onTextMessage && msg) {
-        opts.onTextMessage({
-          invokerId: String(msg.invokerId || msg.invokerid || ''),
-          invokerName: String(msg.invokerName || msg.invokername || ''),
-          message: String(msg.message || msg.msg || ''),
-        });
-      }
-    });
+    let lastTmSig = '';
+    let lastTmAt = 0;
+    const dispatchTextMessage = (msg: any) => {
+      if (!opts.onTextMessage || !msg) return;
+      const invokerId = String(
+        msg.invokerId ?? msg.invokerid ?? msg.invoker?.clid ?? msg.invoker?.id ?? ''
+      );
+      if (session.clid && invokerId === String(session.clid)) return;
+      const invokerName = String(
+        msg.invokerName ?? msg.invokername ?? msg.invoker?.name ?? msg.invoker?.nickname ?? ''
+      );
+      const message = String(msg.message ?? msg.msg ?? msg.text ?? '');
+      const targetMode = Number(msg.targetMode ?? msg.targetmode ?? 2);
+      const now = Date.now();
+      const sig = `${invokerId}:${message}`;
+      if (sig === lastTmSig && now - lastTmAt < 150) return;
+      lastTmSig = sig;
+      lastTmAt = now;
+      opts.onTextMessage({ invokerId, invokerName, message, targetMode });
+    };
+    cAny.on('textMessage', dispatchTextMessage);
+    cAny.on('textmessage', dispatchTextMessage);
 
     const triggerActivity = () => {
       if (opts.onChannelActivity) {
@@ -533,19 +563,45 @@ class VoiceClientManager extends EventEmitter {
     return { clid: session.clid || 'client', identityString: exportedIdentity };
   }
 
-  public async sendPrivateMessage(botId: string, targetClid: string, message: string): Promise<void> {
+  public async sendPrivateMessage(botId: string, targetClid: string, message: string): Promise<boolean> {
+    if (!targetClid) return false;
     const session = this.sessions.get(botId);
-    if (session && session.connected && targetClid) {
+    if (session && session.connected) {
       try {
         await sendTextMessage(session.client, 1, BigInt(targetClid), message);
-        return;
+        return true;
       } catch {
         // Fallback to ServerQuery
       }
     }
-    if (targetClid) {
-      await teaSpeak.sendTextMessage(1, targetClid, message).catch(() => {});
+    return teaSpeak.sendTextMessage(1, targetClid, message, true).catch(() => false);
+  }
+
+  public async sendChannelMessage(botId: string, message: string): Promise<boolean> {
+    const session = this.sessions.get(botId);
+    if (session && session.connected) {
+      try {
+        await sendTextMessage(session.client, 2, 0n, message);
+        return true;
+      } catch {
+        // Ignore
+      }
     }
+    return false;
+  }
+
+  public async sendPrivateMessageFromAnyBot(targetClid: string, message: string): Promise<boolean> {
+    if (!targetClid) return false;
+    for (const session of this.sessions.values()) {
+      if (!session.connected) continue;
+      try {
+        await sendTextMessage(session.client, 1, BigInt(targetClid), message);
+        return true;
+      } catch {
+        // Try next connected bot
+      }
+    }
+    return false;
   }
 
   public async isClientRankedOrAllowed(
@@ -554,24 +610,31 @@ class VoiceClientManager extends EventEmitter {
     allowedGroupIds?: string[]
   ): Promise<boolean> {
     if (!invokerId) return false;
-    let groupsRaw = '';
+    let groups: string[] = [];
+    const extractGroups = (raw: any): string[] => {
+      if (!raw) return [];
+      if (Array.isArray(raw)) return raw.map((g) => String(g).trim()).filter(Boolean);
+      return String(raw).split(',').map((g) => g.trim()).filter(Boolean);
+    };
+
     const session = this.sessions.get(botId);
     if (session && session.connected) {
       try {
         const info: any = await getClientInfo(session.client, Number(invokerId));
-        groupsRaw = String(info?.client_servergroups || info?.servergroups || '');
+        groups = extractGroups(
+          info?.client_servergroups ??
+            info?.servergroups ??
+            info?.clientServergroups ??
+            info?.serverGroups
+        );
       } catch {
         // Fallback to ServerQuery
       }
     }
-    if (!groupsRaw) {
+    if (groups.length === 0) {
       const sqInfo = await teaSpeak.getClientInfo(invokerId).catch(() => null);
-      groupsRaw = String(sqInfo?.client_servergroups || '');
+      groups = extractGroups(sqInfo?.client_servergroups);
     }
-    const groups = groupsRaw
-      .split(',')
-      .map((g) => g.trim())
-      .filter(Boolean);
     if (groups.length === 0) return false;
 
     const allowed = (allowedGroupIds || []).map((g) => String(g).trim()).filter(Boolean);
@@ -629,6 +692,17 @@ class VoiceClientManager extends EventEmitter {
     return resolved || url;
   }
 
+  public setVolume(botId: string, volume: number): void {
+    const session = this.sessions.get(botId);
+    if (!session) return;
+    session.volume = Math.max(0, Math.min(100, Number(volume) || 0));
+  }
+
+  public getPlayedSeconds(botId: string): number {
+    const session = this.sessions.get(botId);
+    return Math.floor((session?.playedMs || 0) / 1000);
+  }
+
   public async playUrl(opts: {
     botId: string;
     url: string;
@@ -636,6 +710,8 @@ class VoiceClientManager extends EventEmitter {
     quality?: 'low' | 'medium' | 'high' | 'studio';
     useYtDlp?: boolean;
     eq?: AudioEqOptions;
+    seekSec?: number;
+    prebufferFrames?: number;
     onTrackEnd?: () => void;
   }): Promise<void> {
     const session = this.sessions.get(opts.botId);
@@ -656,12 +732,16 @@ class VoiceClientManager extends EventEmitter {
     session.currentUrl = opts.url;
     session.paused = false;
     session.manualStop = false;
+    session.playedMs = Math.max(0, Math.floor((opts.seekSec || 0) * 1000));
+    session.prebufferFrames = Math.max(4, Math.min(25, opts.prebufferFrames || 8));
     session.onTrackEnd = opts.onTrackEnd;
 
-    const volFloat = (vol / 100).toFixed(2);
-    const filterChain = buildAudioFilterChain(volFloat, opts.eq);
+    const filterChain = buildAudioFilterChain(opts.eq);
     const isHttp = /^https?:\/\//i.test(streamUrl);
-    const args = [
+    const seekArgs = opts.seekSec && opts.seekSec > 0 ? ['-ss', String(Math.floor(opts.seekSec))] : [];
+
+    // Stage 1: Decode & apply EQ/loudnorm to raw 48kHz stereo PCM s16le
+    const decArgs = [
       '-hide_banner',
       '-loglevel',
       'error',
@@ -674,9 +754,34 @@ class VoiceClientManager extends EventEmitter {
       ...(isHttp
         ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5']
         : []),
+      ...seekArgs,
       '-i',
       streamUrl,
       '-vn',
+      '-af',
+      filterChain,
+      '-f',
+      's16le',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+      'pipe:1',
+    ];
+
+    // Stage 2: Encode scaled PCM to low-latency Ogg/Opus 20ms frames
+    const encArgs = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      's16le',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+      '-i',
+      'pipe:0',
       '-c:a',
       'libopus',
       '-b:a',
@@ -684,55 +789,95 @@ class VoiceClientManager extends EventEmitter {
       '-vbr',
       'on',
       '-compression_level',
-      '10',
+      '5',
       '-packet_loss',
       '5',
-      '-ar',
-      '48000',
-      '-ac',
-      '2',
       '-frame_duration',
       '20',
       '-application',
       'audio',
-      '-af',
-      filterChain,
+      '-flush_packets',
+      '1',
       '-f',
       'ogg',
       'pipe:1',
     ];
 
-    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    session.ffmpegProc = proc;
+    const decoder = spawn('ffmpeg', decArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const encoder = spawn('ffmpeg', encArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+    session.decoderProc = decoder;
+    session.encoderProc = encoder;
 
-    const demuxer = new OggOpusDemuxer();
-    proc.stdout?.on('data', (chunk: Buffer) => {
-      demuxer.push(chunk, (packet) => {
-        session.frameQueue.push(packet);
-      });
-      // Apply real stream backpressure instead of dropping packets
-      if (session.frameQueue.length >= 250 && proc.stdout && !proc.stdout.isPaused()) {
-        proc.stdout.pause();
+    let pcmLeftover: Buffer | null = null;
+    decoder.stdout?.on('data', (chunk: Buffer) => {
+      if (session.manualStop || session.encoderProc !== encoder || !encoder.stdin.writable) return;
+      const buf = pcmLeftover ? Buffer.concat([pcmLeftover, chunk]) : chunk;
+      const evenLen = buf.length - (buf.length % 2);
+      pcmLeftover = evenLen < buf.length ? buf.subarray(evenLen) : null;
+      if (evenLen === 0) return;
+
+      const scaled = scalePcmVolume(buf.subarray(0, evenLen), session.volume);
+      const ok = encoder.stdin.write(scaled);
+      if ((!ok || session.frameQueue.length >= 120) && decoder.stdout && !decoder.stdout.isPaused()) {
+        decoder.stdout.pause();
       }
     });
 
-    proc.on('close', (code) => {
-      if (session.ffmpegProc === proc) {
-        session.ffmpegProc = null;
+    encoder.stdin?.on('drain', () => {
+      if (
+        !session.paused &&
+        session.frameQueue.length < 60 &&
+        decoder.stdout &&
+        decoder.stdout.isPaused()
+      ) {
+        decoder.stdout.resume();
+      }
+    });
+
+    encoder.stdin?.on('error', () => {
+      // Ignore EPIPE when stopped
+    });
+
+    decoder.on('close', () => {
+      if (session.decoderProc === decoder) {
+        session.decoderProc = null;
+      }
+      try {
+        if (encoder.stdin.writable) encoder.stdin.end();
+      } catch {
+        // Ignore
+      }
+    });
+
+    const demuxer = new OggOpusDemuxer();
+    encoder.stdout?.on('data', (chunk: Buffer) => {
+      demuxer.push(chunk, (packet) => {
+        session.frameQueue.push(packet);
+      });
+      if (session.frameQueue.length >= 120 && decoder.stdout && !decoder.stdout.isPaused()) {
+        decoder.stdout.pause();
+      }
+    });
+
+    encoder.on('close', (code) => {
+      if (session.encoderProc === encoder) {
+        session.encoderProc = null;
       }
       if (!session.manualStop && (code === 0 || session.frameQueue.length > 0)) {
         const checkDone = setInterval(() => {
-          if (session.frameQueue.length === 0 || session.manualStop) {
+          if (session.manualStop) {
             clearInterval(checkDone);
-            if (!session.manualStop) {
-              session.onTrackEnd?.();
-            }
+            return;
+          }
+          if (!session.paused && session.frameQueue.length === 0) {
+            clearInterval(checkDone);
+            session.onTrackEnd?.();
           }
         }, 100);
       }
     });
 
-    // High-precision monotonic 20ms pacer with initial jitter pre-buffer (8 frames = 160ms)
+    // High-precision monotonic 20ms pacer with configurable jitter pre-buffer
     session.pacerActive = true;
     const FRAME_NS = 20_000_000n;
     let startedPlayback = false;
@@ -743,7 +888,7 @@ class VoiceClientManager extends EventEmitter {
 
       if (!session.paused) {
         if (!startedPlayback) {
-          if (session.frameQueue.length >= 8 || !session.ffmpegProc) {
+          if (session.frameQueue.length >= session.prebufferFrames || !session.encoderProc) {
             startedPlayback = true;
             nextTickNs = process.hrtime.bigint() + FRAME_NS;
           }
@@ -751,6 +896,7 @@ class VoiceClientManager extends EventEmitter {
         if (startedPlayback) {
           const frame = session.frameQueue.shift();
           if (frame) {
+            session.playedMs += 20;
             try {
               session.client.sendVoice(frame, 5);
             } catch {
@@ -758,11 +904,11 @@ class VoiceClientManager extends EventEmitter {
             }
           }
           if (
-            session.ffmpegProc?.stdout &&
-            session.ffmpegProc.stdout.isPaused() &&
-            session.frameQueue.length < 100
+            decoder.stdout &&
+            decoder.stdout.isPaused() &&
+            session.frameQueue.length < 60
           ) {
-            session.ffmpegProc.stdout.resume();
+            decoder.stdout.resume();
           }
         }
       } else {
@@ -786,21 +932,29 @@ class VoiceClientManager extends EventEmitter {
     if (!session) return;
     session.paused = true;
     try {
-      session.ffmpegProc?.kill('SIGSTOP');
+      if (session.decoderProc?.stdout && !session.decoderProc.stdout.isPaused()) {
+        session.decoderProc.stdout.pause();
+      }
     } catch {
       // Ignore
     }
   }
 
-  public resumeAudio(botId: string): void {
+  public resumeAudio(botId: string): boolean {
     const session = this.sessions.get(botId);
-    if (!session) return;
+    if (!session) return false;
     session.paused = false;
+    if (session.frameQueue.length === 0 && !session.decoderProc && !session.encoderProc) {
+      return false;
+    }
     try {
-      session.ffmpegProc?.kill('SIGCONT');
+      if (session.decoderProc?.stdout && session.decoderProc.stdout.isPaused()) {
+        session.decoderProc.stdout.resume();
+      }
     } catch {
       // Ignore
     }
+    return true;
   }
 
   public stopAudio(botId: string): void {
@@ -813,15 +967,24 @@ class VoiceClientManager extends EventEmitter {
       clearTimeout(session.senderTimer);
       session.senderTimer = null;
     }
-    if (session.ffmpegProc) {
+    if (session.decoderProc) {
       try {
-        session.ffmpegProc.kill('SIGKILL');
+        session.decoderProc.kill('SIGKILL');
       } catch {
         // Ignore
       }
-      session.ffmpegProc = null;
+      session.decoderProc = null;
+    }
+    if (session.encoderProc) {
+      try {
+        session.encoderProc.kill('SIGKILL');
+      } catch {
+        // Ignore
+      }
+      session.encoderProc = null;
     }
     session.frameQueue = [];
+    session.playedMs = 0;
   }
 }
 

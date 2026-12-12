@@ -39,6 +39,11 @@ export interface MusicBotConfig {
   autoPauseWhenEmpty: boolean;
   emptyPauseDelaySec?: number;
   autoResumeOnJoin: boolean;
+  resumeDelaySec?: number;
+  pauseWhenAllMuted?: boolean;
+  autoStopAfterPausedMin?: number;
+  resumeFromExactPosition?: boolean;
+  prebufferFrames?: number;
   chatCommandsEnabled: boolean;
   commandPrefix: string;
   allowedGroupIds?: string[];
@@ -67,6 +72,8 @@ export interface MusicRuntimeState {
   mode: 'voice' | 'whisper';
   autoDjActive: boolean;
   emptySinceMs: number | null;
+  pausedAtMs?: number | null;
+  joinDetectedAtMs?: number | null;
   lastReconnectAttemptMs?: number;
 }
 
@@ -143,7 +150,8 @@ async function syncBotNicknameOnServer(
 export async function playTrackOnTeaSpeak(
   botId: string,
   cfg: MusicBotConfig,
-  track: { id: string; title: string; artist: string; url: string; source_type: string }
+  track: { id: string; title: string; artist: string; url: string; source_type: string },
+  seekSec = 0
 ): Promise<void> {
   const state = getMusicRuntimeState(botId, cfg);
   if (!voiceClientManager.isConnected(botId)) {
@@ -156,6 +164,8 @@ export async function playTrackOnTeaSpeak(
     volume: state.volume,
     quality: cfg.audioQuality || 'high',
     useYtDlp: cfg.resolveWithYtDlp !== false,
+    seekSec,
+    prebufferFrames: cfg.prebufferFrames ?? 8,
     eq: {
       eqPreset: cfg.eqPreset,
       eqBass: cfg.eqBass,
@@ -223,6 +233,7 @@ export async function applyLiveMusicConfig(
   state.mode = nextCfg.mode || 'voice';
   if (typeof nextCfg.volume === 'number') {
     state.volume = Math.max(0, Math.min(100, nextCfg.volume));
+    voiceClientManager.setVolume(botId, state.volume);
   }
 
   const audioChanged =
@@ -236,7 +247,8 @@ export async function applyLiveMusicConfig(
     prevCfg.loudnorm !== nextCfg.loudnorm;
 
   if (audioChanged && state.isPlaying && state.currentTrack && voiceClientManager.isConnected(botId)) {
-    await playTrackOnTeaSpeak(botId, nextCfg, state.currentTrack).catch(() => {});
+    const curSec = state.currentTrack.source_type === 'radio' ? 0 : voiceClientManager.getPlayedSeconds(botId);
+    await playTrackOnTeaSpeak(botId, nextCfg, state.currentTrack, curSec).catch(() => {});
   }
 }
 
@@ -307,15 +319,29 @@ export async function controlMusicBot(
       voiceClientManager.pauseAudio(botId);
       state.isPaused = true;
       state.isPlaying = false;
+      state.pausedAtMs = Date.now();
+      state.joinDetectedAtMs = null;
       await syncBotNicknameOnServer(botId, cfg, state.currentTrack?.title || null, 'paused');
       break;
     }
 
     case 'resume': {
-      voiceClientManager.resumeAudio(botId);
+      const resumed = voiceClientManager.resumeAudio(botId);
+      if (!resumed && state.currentTrack) {
+        const seekSec =
+          cfg.resumeFromExactPosition !== false && state.currentTrack.source_type !== 'radio'
+            ? voiceClientManager.getPlayedSeconds(botId)
+            : 0;
+        await playTrackOnTeaSpeak(botId, cfg, state.currentTrack, seekSec);
+      } else if (!state.currentTrack) {
+        await controlMusicBot(botId, cfg, 'play');
+        break;
+      }
       state.isPaused = false;
       state.isPlaying = true;
       state.emptySinceMs = null;
+      state.pausedAtMs = null;
+      state.joinDetectedAtMs = null;
       await syncBotNicknameOnServer(botId, cfg, state.currentTrack?.title || null, 'playing');
       break;
     }
@@ -324,6 +350,8 @@ export async function controlMusicBot(
       voiceClientManager.stopAudio(botId);
       state.isPlaying = false;
       state.isPaused = false;
+      state.pausedAtMs = null;
+      state.joinDetectedAtMs = null;
       state.currentTrack = null;
       await syncBotNicknameOnServer(botId, cfg, null, 'stopped');
       break;
@@ -353,9 +381,7 @@ export async function controlMusicBot(
       const maxV = Math.min(100, cfg.maxVolume ?? 100);
       const vol = Math.max(0, Math.min(maxV, Number(payload?.volume ?? 50)));
       state.volume = vol;
-      if (state.isPlaying && state.currentTrack) {
-        await playTrackOnTeaSpeak(botId, cfg, state.currentTrack);
-      }
+      voiceClientManager.setVolume(botId, vol);
       break;
     }
 
@@ -374,23 +400,32 @@ export async function controlMusicBot(
   return state;
 }
 
-async function getHumanListenerCount(botId: string, cfg: MusicBotConfig): Promise<number | null> {
+async function getHumanListenerCount(
+  botId: string,
+  cfg: MusicBotConfig
+): Promise<{ total: number; unmuted: number } | null> {
   if (!cfg.channelId) return null;
-  const direct = await voiceClientManager.getChannelListenersCount(botId, cfg.channelId);
-  if (direct !== null) return direct;
+  if (!cfg.pauseWhenAllMuted) {
+    const direct = await voiceClientManager.getChannelListenersCount(botId, cfg.channelId);
+    if (direct !== null) return { total: direct, unmuted: direct };
+  }
 
   try {
     const clients = await teaSpeak.getClientList();
     const botClids = voiceClientManager.getConnectedClids();
     const myClid = voiceClientManager.getSession(botId)?.clid || cfg.teaspeakClientId || '';
-    return clients.filter((c) => {
+    const humans = clients.filter((c) => {
       if (String(c.cid) !== String(cfg.channelId)) return false;
       if (c.client_type !== '0') return false;
       const clid = String(c.clid || '');
       if (clid && (clid === String(myClid) || botClids.has(clid))) return false;
       return true;
-    }).length;
+    });
+    const unmuted = humans.filter((c) => String(c.client_output_muted || '0') !== '1').length;
+    return { total: humans.length, unmuted };
   } catch {
+    const direct = await voiceClientManager.getChannelListenersCount(botId, cfg.channelId);
+    if (direct !== null) return { total: direct, unmuted: direct };
     return null;
   }
 }
@@ -399,32 +434,174 @@ export async function checkEmptyAndAutoPauseResume(
   botId: string,
   cfg: MusicBotConfig
 ): Promise<string | null> {
-  if (!cfg.autoPauseWhenEmpty || !cfg.channelId) return null;
   if (!voiceClientManager.isConnected(botId)) return null;
-
   const state = getMusicRuntimeState(botId, cfg);
-  const listeners = await getHumanListenerCount(botId, cfg);
-  if (listeners === null) return null;
 
+  // Auto-stop if paused longer than autoStopAfterPausedMin
+  if (
+    state.isPaused &&
+    state.pausedAtMs &&
+    cfg.autoStopAfterPausedMin &&
+    cfg.autoStopAfterPausedMin > 0
+  ) {
+    if (Date.now() - state.pausedAtMs >= cfg.autoStopAfterPausedMin * 60 * 1000) {
+      await controlMusicBot(botId, cfg, 'stop');
+      return `Auto-stopped after ${cfg.autoStopAfterPausedMin} min pause`;
+    }
+  }
+
+  if (!cfg.autoPauseWhenEmpty || !cfg.channelId) return null;
+
+  const counts = await getHumanListenerCount(botId, cfg);
+  if (counts === null) return null;
+
+  const effectiveListeners = cfg.pauseWhenAllMuted ? counts.unmuted : counts.total;
   const pauseDelayMs = Math.max(3, cfg.emptyPauseDelaySec ?? 15) * 1000;
+  const resumeDelayMs = Math.max(0, cfg.resumeDelaySec ?? 1) * 1000;
 
-  if (listeners === 0) {
+  if (effectiveListeners === 0) {
+    state.joinDetectedAtMs = null;
     if (state.isPlaying && !state.isPaused) {
       if (state.emptySinceMs === null) {
         state.emptySinceMs = Date.now();
       } else if (Date.now() - state.emptySinceMs >= pauseDelayMs) {
         await controlMusicBot(botId, cfg, 'pause');
-        return 'Auto-paused (channel empty)';
+        return cfg.pauseWhenAllMuted && counts.total > 0
+          ? 'Auto-paused (all listeners muted)'
+          : 'Auto-paused (channel empty)';
       }
     }
-  } else if (listeners > 0) {
+  } else if (effectiveListeners > 0) {
     state.emptySinceMs = null;
     if (state.isPaused && cfg.autoResumeOnJoin) {
-      await controlMusicBot(botId, cfg, 'resume');
-      return 'Auto-resumed (listener joined)';
+      if (!state.joinDetectedAtMs) {
+        state.joinDetectedAtMs = Date.now();
+      }
+      if (Date.now() - state.joinDetectedAtMs >= resumeDelayMs) {
+        await controlMusicBot(botId, cfg, 'resume');
+        return 'Auto-resumed (listener joined)';
+      }
     }
   }
   return null;
+}
+
+export async function handleMusicBotTextMessage(
+  botId: string,
+  msg: { invokerId: string; invokerName: string; message: string; targetMode?: number },
+  logFn?: (level: 'info' | 'warn' | 'error', text: string) => void
+): Promise<void> {
+  const row = db.prepare('SELECT id, name, config_json FROM bots WHERE id = ?').get(botId) as any;
+  if (!row) return;
+  const cfg = JSON.parse(row.config_json || '{}') as MusicBotConfig & { panelBaseUrl?: string };
+  const prefix = cfg.commandPrefix || '!';
+  const text = (msg.message || '').trim();
+  if (cfg.chatCommandsEnabled === false || !text.startsWith(prefix)) return;
+
+  const parts = text.slice(prefix.length).trim().split(/\s+/);
+  const cmd = (parts[0] || '').toLowerCase();
+  const arg = parts.slice(1).join(' ').trim();
+  if (!cmd) return;
+
+  const reply = async (body: string) => {
+    if (msg.invokerId) {
+      await voiceClientManager.sendPrivateMessage(botId, msg.invokerId, body);
+    }
+  };
+
+  try {
+    if ((cmd === 'play' || cmd === 'yt') && arg) {
+      await controlMusicBot(botId, cfg, 'play', { url: arg });
+      await reply(`▶ Playing: ${arg}`);
+    } else if (cmd === 'play') {
+      await controlMusicBot(botId, cfg, 'play');
+    } else if (cmd === 'radio' && arg) {
+      await controlMusicBot(botId, cfg, 'radio', { url: arg });
+      await reply(`📻 Playing radio: ${arg}`);
+    } else if (cmd === 'skip' || cmd === 'next') {
+      await controlMusicBot(botId, cfg, 'next');
+    } else if (cmd === 'prev') {
+      await controlMusicBot(botId, cfg, 'prev');
+    } else if (cmd === 'pause') {
+      await controlMusicBot(botId, cfg, 'pause');
+      await reply('⏸️ Paused.');
+    } else if (cmd === 'resume') {
+      await controlMusicBot(botId, cfg, 'resume');
+      await reply('▶ Resumed.');
+    } else if (cmd === 'stop') {
+      await controlMusicBot(botId, cfg, 'stop');
+      await reply('⏹️ Stopped.');
+    } else if ((cmd === 'vol' || cmd === 'volume') && arg) {
+      const vol = parseInt(arg, 10);
+      if (!Number.isNaN(vol)) {
+        const st = await controlMusicBot(botId, cfg, 'volume', { volume: vol });
+        await reply(`🔊 Volume: ${st.volume}%`);
+      }
+    } else if (cmd === 'np') {
+      const st = getMusicRuntimeState(botId, cfg);
+      await reply(st.currentTrack ? `🎵 Now Playing: ${st.currentTrack.title}` : '⏹️ Nothing playing');
+    } else if (cmd === 'autodj') {
+      const st = await controlMusicBot(botId, cfg, 'autodj');
+      await reply(`✨ Auto-DJ: ${st.autoDjActive ? 'ON' : 'OFF'}`);
+    } else if (cmd === 'eq' && arg) {
+      const nextCfg = { ...cfg, eqPreset: arg };
+      db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(JSON.stringify(nextCfg), botId);
+      await applyLiveMusicConfig(botId, cfg, nextCfg);
+      await reply(`🎛️ EQ preset set to: ${arg}`);
+    } else if (cmd === 'link') {
+      const allowed = await voiceClientManager.isClientRankedOrAllowed(
+        botId,
+        msg.invokerId,
+        cfg.allowedGroupIds
+      );
+      if (!allowed) {
+        await reply('⛔ Only admins and ranked users can request the player link.');
+        return;
+      }
+      if (!cfg.userPanelEnabled) {
+        await reply('ℹ️ User player panel is not enabled for this bot yet.');
+        return;
+      }
+      const slug = (cfg.userPanelSlug || botId).trim();
+      const base = (cfg.panelBaseUrl || process.env.PUBLIC_URL || '').replace(/\/$/, '');
+      const url = base ? `${base}/player/${encodeURIComponent(slug)}` : `/player/${encodeURIComponent(slug)}`;
+      await reply(`🔗 ${row.name} Player Panel: ${url}`);
+    } else if (cmd === 'help' || cmd === 'commands') {
+      await reply(
+        `📋 Commands: ${prefix}play <url>, ${prefix}radio <url>, ${prefix}pause, ${prefix}resume, ${prefix}stop, ${prefix}skip, ${prefix}prev, ${prefix}vol <0-100>, ${prefix}np, ${prefix}autodj, ${prefix}eq <preset>, ${prefix}link`
+      );
+    }
+  } catch (err: any) {
+    logFn?.('error', `[${row.name}] Chat command error (${prefix}${cmd}): ${err.message}`);
+  }
+}
+
+export async function connectMusicBotClient(
+  botId: string,
+  cfg: MusicBotConfig,
+  logFn?: (level: 'info' | 'warn' | 'error', text: string) => void
+): Promise<{ clid: string; identityString: string }> {
+  return voiceClientManager.connectBotClient({
+    botId,
+    nickname: cfg.idleNickname || cfg.nickname || 'Jacob Music',
+    serverAddress: cfg.serverAddress,
+    channelId: cfg.channelId,
+    channelPassword: cfg.channelPassword,
+    serverPassword: cfg.serverPassword,
+    securityLevel: cfg.securityLevel,
+    identityString: cfg.identityString,
+    onLog: (m) => logFn?.('info', m),
+    onDisconnected: (r) => logFn?.('warn', `Client disconnected: ${r}`),
+    onChannelActivity: () => {
+      const row = db.prepare('SELECT config_json FROM bots WHERE id = ?').get(botId) as any;
+      if (row) {
+        checkEmptyAndAutoPauseResume(botId, JSON.parse(row.config_json || '{}')).catch(() => {});
+      }
+    },
+    onTextMessage: (msg) => {
+      handleMusicBotTextMessage(botId, msg, logFn).catch(() => {});
+    },
+  });
 }
 
 export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise<string> {
@@ -439,16 +616,7 @@ export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise
     if (!state.lastReconnectAttemptMs || now - state.lastReconnectAttemptMs >= delayMs) {
       state.lastReconnectAttemptMs = now;
       try {
-        const res = await voiceClientManager.connectBotClient({
-          botId,
-          nickname: cfg.idleNickname || cfg.nickname || 'Jacob Music',
-          serverAddress: cfg.serverAddress,
-          channelId: cfg.channelId,
-          channelPassword: cfg.channelPassword,
-          serverPassword: cfg.serverPassword,
-          securityLevel: cfg.securityLevel,
-          identityString: cfg.identityString,
-        });
+        const res = await connectMusicBotClient(botId, cfg);
         const nextCfg: MusicBotConfig = {
           ...cfg,
           teaspeakClientId: res.clid,
