@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { ListMusic, Radio, Upload, Plus, Play, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
+import { Lang } from '../i18n/translations';
 
 interface MediaLibraryPageProps {
+  lang?: Lang;
   bots: any[];
 }
 
-export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
+export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ lang = 'en', bots }) => {
+  const isFa = lang === 'fa';
   const musicBots = bots.filter((b) => b.type === 'music');
   const [targetBotId, setTargetBotId] = useState(musicBots[0]?.id || '');
   const [tab, setTab] = useState<'playlists' | 'radios' | 'uploads'>('playlists');
@@ -48,7 +51,9 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
   }, [bots]);
 
   const playOnBot = async (action: 'play' | 'radio', payload: any) => {
-    if (!targetBotId) return alert('ابتدا در بخش موزیک‌بات‌ها یک بات بسازید.');
+    if (!targetBotId) {
+      return alert(isFa ? 'ابتدا در بخش موزیک‌بات‌ها یک بات بسازید.' : 'Create a MusicBot first.');
+    }
     await api(`/music/${targetBotId}/control`, {
       method: 'POST',
       body: JSON.stringify({ action, payload }),
@@ -115,16 +120,15 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
 
   return (
     <div className="space-y-6">
-      {/* Header + Target Bot */}
       <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setTab('playlists')}
             className={`px-4 py-2 rounded-xl text-xs font-medium flex items-center gap-2 ${
               tab === 'playlists' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30' : 'text-slate-400'
             }`}
           >
-            <ListMusic className="w-4 h-4" /> پلی‌لیست‌ها
+            <ListMusic className="w-4 h-4" /> {isFa ? 'پلی‌لیست‌ها' : 'Playlists'}
           </button>
           <button
             onClick={() => setTab('radios')}
@@ -132,7 +136,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
               tab === 'radios' ? 'bg-violet-500/20 text-violet-300 border border-violet-500/30' : 'text-slate-400'
             }`}
           >
-            <Radio className="w-4 h-4" /> بخش رادیوها (Radio Section)
+            <Radio className="w-4 h-4" /> {isFa ? 'ایستگاه‌های رادیو' : 'Radio Stations'}
           </button>
           <button
             onClick={() => setTab('uploads')}
@@ -140,18 +144,18 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
               tab === 'uploads' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'text-slate-400'
             }`}
           >
-            <Upload className="w-4 h-4" /> موزیک‌های داخلی (آپلود)
+            <Upload className="w-4 h-4" /> {isFa ? 'فایل‌های صوتی داخلی' : 'Local Audio Uploads'}
           </button>
         </div>
 
         <div className="flex items-center gap-2 text-xs">
-          <span className="text-slate-400">پخش روی بات:</span>
+          <span className="text-slate-400">{isFa ? 'پخش روی بات:' : 'Target Bot:'}</span>
           <select
             value={targetBotId}
             onChange={(e) => setTargetBotId(e.target.value)}
             className="glass-input py-1.5"
           >
-            {musicBots.length === 0 && <option value="">موزیک‌باتی موجود نیست</option>}
+            {musicBots.length === 0 && <option value="">{isFa ? 'موزیک‌باتی موجود نیست' : 'No MusicBots'}</option>}
             {musicBots.map((b) => (
               <option key={b.id} value={b.id}>{b.name}</option>
             ))}
@@ -159,7 +163,6 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
         </div>
       </div>
 
-      {/* Playlists Tab */}
       {tab === 'playlists' && (
         <div className="glass-card rounded-2xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -183,11 +186,11 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
                 type="text"
                 value={newPlName}
                 onChange={(e) => setNewPlName(e.target.value)}
-                placeholder="نام پلی‌لیست جدید"
+                placeholder={isFa ? 'نام پلی‌لیست جدید' : 'New playlist name'}
                 className="glass-input py-1.5 text-xs"
               />
               <button type="submit" className="btn-primary py-1.5 px-3 text-xs flex items-center gap-1">
-                <Plus className="w-3.5 h-3.5" /> ساخت
+                <Plus className="w-3.5 h-3.5" /> {isFa ? 'ساخت' : 'Create'}
               </button>
             </form>
           </div>
@@ -199,15 +202,16 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
                   type="text"
                   value={trackTitle}
                   onChange={(e) => setTrackTitle(e.target.value)}
-                  placeholder="عنوان آهنگ"
+                  placeholder={isFa ? 'عنوان آهنگ' : 'Track title'}
                   className="glass-input py-2 text-xs"
                 />
                 <input
                   type="url"
                   value={trackUrl}
                   onChange={(e) => setTrackUrl(e.target.value)}
-                  placeholder="لینک YouTube / SoundCloud / MP3"
+                  placeholder={isFa ? 'لینک YouTube / SoundCloud / MP3' : 'YouTube / SoundCloud / MP3 URL'}
                   className="glass-input py-2 text-xs sm:col-span-2"
+                  dir="ltr"
                   required
                 />
                 <div className="flex gap-2">
@@ -230,8 +234,9 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
-                        onClick={() => playOnBot('play', { playlistId: currentPl.id, trackId: trk.id })}
+                        onClick={() => playOnBot('play', { playlistId: currentPl.id, index: i })}
                         className="p-1.5 rounded-lg bg-cyan-500/15 text-cyan-300"
+                        title={isFa ? 'پخش' : 'Play'}
                       >
                         <Play className="w-3.5 h-3.5" />
                       </button>
@@ -241,6 +246,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
                           loadAll();
                         }}
                         className="p-1.5 text-slate-400 hover:text-rose-400"
+                        title={isFa ? 'حذف' : 'Delete'}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -253,15 +259,14 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
         </div>
       )}
 
-      {/* Radio Section Tab */}
       {tab === 'radios' && (
         <div className="glass-card rounded-2xl p-6 space-y-5">
           <form onSubmit={addRadio} className="grid grid-cols-1 md:grid-cols-5 gap-2">
-            <input type="text" value={radName} onChange={(e) => setRadName(e.target.value)} placeholder="نام ایستگاه رادیو" className="glass-input text-xs" required />
-            <input type="text" value={radGenre} onChange={(e) => setRadGenre(e.target.value)} placeholder="سبک (مثلاً Pop / Chill)" className="glass-input text-xs" />
-            <input type="url" value={radUrl} onChange={(e) => setRadUrl(e.target.value)} placeholder="لینک استریم رادیو" className="glass-input text-xs md:col-span-2" required />
+            <input type="text" value={radName} onChange={(e) => setRadName(e.target.value)} placeholder={isFa ? 'نام ایستگاه رادیو' : 'Station name'} className="glass-input text-xs" required />
+            <input type="text" value={radGenre} onChange={(e) => setRadGenre(e.target.value)} placeholder={isFa ? 'سبک (مثلاً Pop / Chill)' : 'Genre (e.g. Pop / Chill)'} className="glass-input text-xs" />
+            <input type="url" value={radUrl} onChange={(e) => setRadUrl(e.target.value)} placeholder={isFa ? 'لینک استریم رادیو' : 'Stream URL'} className="glass-input text-xs md:col-span-2" dir="ltr" required />
             <div className="flex gap-2">
-              <input type="text" value={radBitrate} onChange={(e) => setRadBitrate(e.target.value)} placeholder="192kbps" className="glass-input text-xs w-24" />
+              <input type="text" value={radBitrate} onChange={(e) => setRadBitrate(e.target.value)} placeholder="192kbps" className="glass-input text-xs w-24" dir="ltr" />
               <button type="submit" className="btn-primary text-xs px-3"><Plus className="w-4 h-4" /></button>
             </div>
           </form>
@@ -278,7 +283,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
                     onClick={() => playOnBot('radio', { url: r.url, title: r.name })}
                     className="btn-primary py-1.5 px-3 text-xs flex items-center gap-1"
                   >
-                    <Play className="w-3.5 h-3.5" /> پخش
+                    <Play className="w-3.5 h-3.5" /> {isFa ? 'پخش' : 'Play'}
                   </button>
                   <button
                     onClick={async () => {
@@ -296,17 +301,20 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
         </div>
       )}
 
-      {/* Local Audio Upload Tab */}
       {tab === 'uploads' && (
         <div className="glass-card rounded-2xl p-6 space-y-5">
           <div className="flex items-center justify-between">
             <div>
-              <h4 className="font-semibold text-white">آپلود موزیک و افکت صوتی داخلی</h4>
-              <p className="text-xs text-slate-400">فایل‌های MP3/WAV/OGG آپلودشده مستقیماً برای بات‌های موزیک و بات ولکام قابل پخش هستند.</p>
+              <h4 className="font-semibold text-white">{isFa ? 'آپلود موزیک و افکت صوتی داخلی' : 'Upload Local Audio / SFX'}</h4>
+              <p className="text-xs text-slate-400">
+                {isFa
+                  ? 'فایل‌های MP3/WAV/OGG آپلودشده مستقیماً برای بات‌های موزیک و بات ولکام قابل پخش هستند.'
+                  : 'Uploaded MP3/WAV/OGG files can be played directly on MusicBots and Welcome Bots.'}
+              </p>
             </div>
             <label className="btn-primary text-xs cursor-pointer flex items-center gap-2">
               <Upload className="w-4 h-4" />
-              {uploading ? 'در حال آپلود...' : 'انتخاب فایل صوتی'}
+              {uploading ? (isFa ? 'در حال آپلود...' : 'Uploading...') : isFa ? 'انتخاب فایل صوتی' : 'Choose Audio File'}
               <input type="file" accept="audio/*" onChange={handleFileUpload} className="hidden" />
             </label>
           </div>
@@ -325,7 +333,7 @@ export const MediaLibraryPage: React.FC<MediaLibraryPageProps> = ({ bots }) => {
                       onClick={() => playOnBot('radio', { url: streamUrl, title: f.original_name })}
                       className="btn-primary py-1.5 px-3 text-xs flex items-center gap-1"
                     >
-                      <Play className="w-3.5 h-3.5" /> پخش
+                      <Play className="w-3.5 h-3.5" /> {isFa ? 'پخش' : 'Play'}
                     </button>
                     <button
                       onClick={async () => {

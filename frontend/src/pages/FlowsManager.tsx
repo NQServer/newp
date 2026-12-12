@@ -18,8 +18,10 @@ import {
   Unplug,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { Lang } from '../i18n/translations';
 
 interface FlowsManagerProps {
+  lang?: Lang;
   bots: any[];
   channels: any[];
   onRefresh: () => void;
@@ -27,11 +29,13 @@ interface FlowsManagerProps {
 }
 
 export const FlowsManager: React.FC<FlowsManagerProps> = ({
+  lang = 'en',
   bots,
   channels,
   onRefresh,
   onToggleBot,
 }) => {
+  const isFa = lang === 'fa';
   const flowBots = bots.filter((b) => b.type !== 'music');
   const musicBots = bots.filter((b) => b.type === 'music');
 
@@ -67,7 +71,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
     const firstCid = channels[0]?.cid || '1';
     const presets: Record<string, { name: string; type: string; config: any }> = {
       clock: {
-        name: 'بات ساعت و تاریخ',
+        name: isFa ? 'بات ساعت و تاریخ' : 'Clock & Date Bot',
         type: 'clock',
         config: {
           channelId: firstCid,
@@ -82,7 +86,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         },
       },
       online_count: {
-        name: 'شمارنده کاربران آنلاین',
+        name: isFa ? 'شمارنده کاربران آنلاین' : 'Online Users Counter',
         type: 'count',
         config: {
           mode: 'online',
@@ -97,7 +101,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         },
       },
       staff_count: {
-        name: 'شمارنده استاف آنلاین',
+        name: isFa ? 'شمارنده استاف آنلاین' : 'Online Staff Counter',
         type: 'count',
         config: {
           mode: 'staff',
@@ -114,7 +118,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         },
       },
       support_poke: {
-        name: 'بات پوک استاف چنل ساپورت',
+        name: isFa ? 'بات پوک استاف چنل ساپورت' : 'Support Staff Poke Bot',
         type: 'automation',
         config: {
           flowType: 'support_poke',
@@ -131,7 +135,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         },
       },
       welcome: {
-        name: 'بات ولکام و موزیک خوشامدگویی',
+        name: isFa ? 'بات ولکام و موزیک خوشامدگویی' : 'Welcome Bot & Audio',
         type: 'automation',
         config: {
           flowType: 'welcome',
@@ -154,7 +158,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         },
       },
       afk: {
-        name: 'انتقال خودکار کاربران AFK',
+        name: isFa ? 'انتقال خودکار کاربران AFK' : 'AFK Auto-Mover',
         type: 'automation',
         config: {
           flowType: 'afk_mover',
@@ -168,7 +172,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         },
       },
       temp_channel: {
-        name: 'بات ساخت چنل موقت',
+        name: isFa ? '{isFa ? 'بات ساخت چنل موقت' : 'Temp Channel Bot'}' : 'Temporary Channel Creator',
         type: 'automation',
         config: {
           flowType: 'temp_channel',
@@ -237,49 +241,49 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
   };
 
   const getMeta = (b: any) => {
-    if (b.type === 'clock') return { label: 'بات ساعت و تاریخ', icon: Clock, color: 'text-amber-400 bg-amber-500/15' };
+    if (b.type === 'clock') return { label: isFa ? 'بات ساعت و تاریخ' : 'Clock & Date Bot', icon: Clock, color: 'text-amber-400 bg-amber-500/15' };
     if (b.type === 'count' && b.config?.mode === 'staff') {
-      return { label: 'شمارنده استاف آنلاین', icon: UserCheck, color: 'text-emerald-400 bg-emerald-500/15' };
+      return { label: isFa ? 'شمارنده استاف آنلاین' : 'Staff Counter', icon: UserCheck, color: 'text-emerald-400 bg-emerald-500/15' };
     }
-    if (b.type === 'count') return { label: 'شمارنده آنلاین سرور', icon: Users, color: 'text-cyan-400 bg-cyan-500/15' };
+    if (b.type === 'count') return { label: isFa ? '{isFa ? 'شمارنده آنلاین سرور' : 'Online Counter'}' : 'Online Counter', icon: Users, color: 'text-cyan-400 bg-cyan-500/15' };
     if (b.config?.flowType === 'support_poke' || b.config?.supportPokeEnabled) {
-      return { label: 'پوک استاف ساپورت', icon: ShieldAlert, color: 'text-rose-400 bg-rose-500/15' };
+      return { label: isFa ? 'پوک استاف ساپورت' : 'Support Poke', icon: ShieldAlert, color: 'text-rose-400 bg-rose-500/15' };
     }
     if (b.config?.flowType === 'temp_channel' || b.config?.tempChannelEnabled) {
-      return { label: 'چنل موقت خودکار', icon: FolderPlus, color: 'text-teal-400 bg-teal-500/15' };
+      return { label: isFa ? 'چنل موقت خودکار' : 'Temp Channel Bot', icon: FolderPlus, color: 'text-teal-400 bg-teal-500/15' };
     }
     if (b.config?.flowType === 'afk_mover' || b.config?.afkMoverEnabled) {
-      return { label: 'انتقال خودکار AFK', icon: Moon, color: 'text-indigo-400 bg-indigo-500/15' };
+      return { label: isFa ? '{isFa ? 'انتقال خودکار AFK' : 'AFK Mover'}' : 'AFK Mover', icon: Moon, color: 'text-indigo-400 bg-indigo-500/15' };
     }
-    return { label: 'ولکام و موزیک خوشامد', icon: Sparkles, color: 'text-violet-400 bg-violet-500/15' };
+    return { label: isFa ? 'ولکام و موزیک خوشامد' : 'Welcome Bot', icon: Sparkles, color: 'text-violet-400 bg-violet-500/15' };
   };
 
   return (
     <div className="space-y-6">
       {/* Quick Preset Flow Creators */}
       <div className="glass-card rounded-2xl p-5 space-y-3">
-        <h3 className="text-sm font-semibold text-white">ساخت سریع فلو و بات خدماتی جدید:</h3>
+        <h3 className="text-sm font-semibold text-white">{isFa ? 'ساخت سریع فلو و بات خدماتی جدید:' : 'Quick Create Service / Flow Bot:'}</h3>
         <div className="flex flex-wrap gap-2.5">
           <button onClick={() => createPresetFlow('clock')} className="btn-secondary text-xs flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5 text-amber-400" /> بات ساعت روی کانال
+            <Plus className="w-3.5 h-3.5 text-amber-400" /> {isFa ? 'بات ساعت روی کانال' : 'Channel Clock Bot'}
           </button>
           <button onClick={() => createPresetFlow('online_count')} className="btn-secondary text-xs flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5 text-cyan-400" /> شمارنده آنلاین سرور
+            <Plus className="w-3.5 h-3.5 text-cyan-400" /> {isFa ? 'شمارنده آنلاین سرور' : 'Online Counter'}
           </button>
           <button onClick={() => createPresetFlow('staff_count')} className="btn-secondary text-xs flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5 text-emerald-400" /> شمارنده استاف (Sᴜᴘᴘᴏʀᴛ Oɴʟɪɴᴇ)
+            <Plus className="w-3.5 h-3.5 text-emerald-400" /> {isFa ? 'شمارنده استاف (Sᴜᴘᴘᴏʀᴛ Oɴʟɪɴᴇ)' : 'Staff Counter'}
           </button>
           <button onClick={() => createPresetFlow('support_poke')} className="btn-secondary text-xs flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5 text-rose-400" /> بات پوک استاف ساپورت
+            <Plus className="w-3.5 h-3.5 text-rose-400" /> {isFa ? 'بات پوک استاف ساپورت' : 'Support Poke Bot'}
           </button>
           <button onClick={() => createPresetFlow('welcome')} className="btn-secondary text-xs flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5 text-violet-400" /> بات ولکام + موزیک
+            <Plus className="w-3.5 h-3.5 text-violet-400" /> {isFa ? 'بات ولکام + موزیک' : 'Welcome Bot + Audio'}
           </button>
           <button onClick={() => createPresetFlow('afk')} className="btn-secondary text-xs flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5 text-indigo-400" /> انتقال خودکار AFK
+            <Plus className="w-3.5 h-3.5 text-indigo-400" /> {isFa ? 'انتقال خودکار AFK' : 'AFK Mover'}
           </button>
           <button onClick={() => createPresetFlow('temp_channel')} className="btn-secondary text-xs flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5 text-teal-400" /> بات ساخت چنل موقت
+            <Plus className="w-3.5 h-3.5 text-teal-400" /> {isFa ? 'بات ساخت چنل موقت' : 'Temp Channel Bot'}
           </button>
         </div>
       </div>
@@ -319,7 +323,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                       : 'bg-slate-800 text-slate-400'
                   }`}
                 >
-                  {bot.status === 'running' ? 'فعال' : bot.status === 'error' ? 'خطا' : 'متوقف'}
+                  {bot.status === 'running' ? (isFa ? 'فعال' : 'Running') : bot.status === 'error' ? (isFa ? 'خطا' : 'Error') : isFa ? 'متوقف' : 'Stopped'}
                 </span>
               </div>
 
@@ -346,7 +350,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                     }`}
                   >
                     {bot.enabled ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    {bot.enabled ? 'توقف' : 'شروع'}
+                    {bot.enabled ? (isFa ? 'توقف' : 'Stop') : isFa ? 'شروع' : 'Start'}
                   </button>
 
 
@@ -356,7 +360,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
                   >
                     <Sliders className="w-3.5 h-3.5 text-cyan-400" />
-                    تنظیمات کامل
+                    {isFa ? 'تنظیمات کامل' : 'Settings'}
                   </button>
                 </div>
 
@@ -377,7 +381,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-card rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-white text-lg">تنظیمات کامل: {editingBot.name}</h3>
+              <h3 className="font-bold text-white text-lg">{isFa ? `تنظیمات کامل: ${editingBot.name}` : `Settings: ${editingBot.name}`}</h3>
               <button onClick={() => setEditingBot(null)} className="text-slate-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
@@ -785,7 +789,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                 {(editCfg.flowType === 'temp_channel' || editCfg.flowType === 'combined' || (!editCfg.flowType && editCfg.tempChannelEnabled)) && (
                 <div className="p-4 rounded-xl bg-slate-950/60 border border-white/[0.07] space-y-2.5">
                   <label className="flex items-center justify-between text-sm font-semibold text-teal-300">
-                    <span>بات ساخت چنل موقت (ساب‌چنل + پسورد + ادمین چنل)</span>
+                    <span>{isFa ? 'بات ساخت چنل موقت' : 'Temp Channel Bot'} (ساب‌چنل + پسورد + ادمین چنل)</span>
                     <input
                       type="checkbox"
                       checked={Boolean(editCfg.tempChannelEnabled)}
@@ -881,10 +885,10 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
             )}
 
             <div className="flex justify-end gap-3 pt-4 border-t border-white/[0.07]">
-              <button onClick={() => setEditingBot(null)} className="btn-secondary text-sm">انصراف</button>
+              <button onClick={() => setEditingBot(null)} className="btn-secondary text-sm">{isFa ? 'انصراف' : 'Cancel'}</button>
               <button onClick={saveEditor} className="btn-primary text-sm flex items-center gap-2">
                 <Save className="w-4 h-4" />
-                ذخیره تنظیمات
+                {isFa ? 'ذخیره تنظیمات' : 'Save Settings'}
               </button>
             </div>
           </div>

@@ -19,6 +19,13 @@ export interface MusicBotConfig {
   volume: number;
   maxVolume?: number;
   audioQuality?: 'low' | 'medium' | 'high' | 'studio';
+  eqPreset?: string;
+  eqBass?: number;
+  eqLowMid?: number;
+  eqMid?: number;
+  eqHighMid?: number;
+  eqTreble?: number;
+  loudnorm?: boolean;
   mode: 'voice' | 'whisper';
   autoReconnect?: boolean;
   reconnectDelaySec?: number;
@@ -145,6 +152,15 @@ export async function playTrackOnTeaSpeak(
     volume: state.volume,
     quality: cfg.audioQuality || 'high',
     useYtDlp: cfg.resolveWithYtDlp !== false,
+    eq: {
+      eqPreset: cfg.eqPreset,
+      eqBass: cfg.eqBass,
+      eqLowMid: cfg.eqLowMid,
+      eqMid: cfg.eqMid,
+      eqHighMid: cfg.eqHighMid,
+      eqTreble: cfg.eqTreble,
+      loudnorm: cfg.loudnorm,
+    },
     onTrackEnd: () => {
       if (state.autoDjActive) {
         if (cfg.repeat === 'one' && state.currentTrack) {
@@ -178,6 +194,33 @@ export async function playTrackOnTeaSpeak(
   state.isPaused = false;
   state.emptySinceMs = null;
   await syncBotNicknameOnServer(botId, cfg, track.title, 'playing');
+}
+
+export async function applyLiveMusicConfig(
+  botId: string,
+  prevCfg: MusicBotConfig,
+  nextCfg: MusicBotConfig
+): Promise<void> {
+  const state = getMusicRuntimeState(botId, nextCfg);
+  state.autoDjActive = Boolean(nextCfg.autoDjEnabled);
+  state.mode = nextCfg.mode || 'voice';
+  if (typeof nextCfg.volume === 'number') {
+    state.volume = Math.max(0, Math.min(100, nextCfg.volume));
+  }
+
+  const audioChanged =
+    prevCfg.audioQuality !== nextCfg.audioQuality ||
+    prevCfg.eqPreset !== nextCfg.eqPreset ||
+    prevCfg.eqBass !== nextCfg.eqBass ||
+    prevCfg.eqLowMid !== nextCfg.eqLowMid ||
+    prevCfg.eqMid !== nextCfg.eqMid ||
+    prevCfg.eqHighMid !== nextCfg.eqHighMid ||
+    prevCfg.eqTreble !== nextCfg.eqTreble ||
+    prevCfg.loudnorm !== nextCfg.loudnorm;
+
+  if (audioChanged && state.isPlaying && state.currentTrack && voiceClientManager.isConnected(botId)) {
+    await playTrackOnTeaSpeak(botId, nextCfg, state.currentTrack).catch(() => {});
+  }
 }
 
 export async function controlMusicBot(

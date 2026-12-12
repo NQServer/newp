@@ -5,6 +5,7 @@ import { requireAuth } from '../middleware/auth';
 import { botEngine } from '../bots/botEngine';
 import { formatClockTemplate, ClockBotConfig } from '../bots/clockBot';
 import { voiceClientManager } from '../teaspeak/voiceClientManager';
+import { applyLiveMusicConfig, MusicBotConfig } from '../bots/musicBot';
 
 const router = Router();
 router.use(requireAuth);
@@ -61,7 +62,16 @@ router.put('/:id', async (req, res) => {
     existing.id
   );
 
-  if (nextEnabled) {
+  if (existing.type === 'music') {
+    await applyLiveMusicConfig(
+      existing.id,
+      existing.config as MusicBotConfig,
+      nextConfig as MusicBotConfig
+    );
+    if (voiceClientManager.isConnected(existing.id)) {
+      await botEngine.ensureBotLoop(existing.id, false).catch(() => {});
+    }
+  } else if (nextEnabled) {
     await botEngine.startBot(existing.id).catch(() => {});
   } else {
     botEngine.stopBot(existing.id);

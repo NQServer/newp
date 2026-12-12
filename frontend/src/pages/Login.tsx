@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
-import { Radio, Lock, User, AlertCircle } from 'lucide-react';
+import { Radio, Lock, User, AlertCircle, Languages } from 'lucide-react';
 import { api, setToken } from '../lib/api';
+import { Lang } from '../i18n/translations';
 
 interface LoginProps {
+  lang?: Lang;
+  setLang?: (l: Lang) => void;
   onSuccess: () => void;
 }
 
-export const Login: React.FC<LoginProps> = ({ onSuccess }) => {
+export const Login: React.FC<LoginProps> = ({ lang = 'en', setLang, onSuccess }) => {
+  const isFa = lang === 'fa';
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -24,7 +28,7 @@ export const Login: React.FC<LoginProps> = ({ onSuccess }) => {
       setToken(res.token);
       onSuccess();
     } catch (err: any) {
-      setError(err.message || 'Login failed');
+      setError(err.message || (isFa ? 'ورود ناموفق بود' : 'Login failed'));
     } finally {
       setLoading(false);
     }
@@ -32,13 +36,26 @@ export const Login: React.FC<LoginProps> = ({ onSuccess }) => {
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-cyan-950/30 via-[#070b14] to-[#050811]">
-      <div className="w-full max-w-md glass-card rounded-3xl p-8 space-y-6">
+      <div className="w-full max-w-md glass-card rounded-3xl p-8 space-y-6 relative">
+        {setLang && (
+          <button
+            type="button"
+            onClick={() => setLang(isFa ? 'en' : 'fa')}
+            className="absolute top-5 end-5 px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs text-slate-300 flex items-center gap-1.5"
+          >
+            <Languages className="w-3.5 h-3.5" />
+            {isFa ? 'EN' : 'FA'}
+          </button>
+        )}
+
         <div className="text-center space-y-2">
           <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-cyan-500 to-violet-600 flex items-center justify-center shadow-xl shadow-cyan-500/25">
             <Radio className="w-7 h-7 text-white" />
           </div>
-          <h1 className="text-2xl font-bold text-white">TeaManager</h1>
-          <p className="text-sm text-slate-400">پنل مدیریت اختصاصی سرور و بات‌های TeaSpeak</p>
+          <h1 className="text-2xl font-bold text-white">Jacob Panel</h1>
+          <p className="text-sm text-slate-400">
+            {isFa ? 'پنل مدیریت اختصاصی سرور و بات‌های TeaSpeak' : 'TeaSpeak & TeamSpeak Bot Management Panel'}
+          </p>
         </div>
 
         {error && (
@@ -50,7 +67,9 @@ export const Login: React.FC<LoginProps> = ({ onSuccess }) => {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">نام کاربری</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1.5">
+              {isFa ? 'نام کاربری' : 'Username'}
+            </label>
             <div className="relative">
               <User className="w-4 h-4 text-slate-500 absolute top-3 start-3.5" />
               <input
@@ -64,7 +83,9 @@ export const Login: React.FC<LoginProps> = ({ onSuccess }) => {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">رمز عبور</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1.5">
+              {isFa ? 'رمز عبور' : 'Password'}
+            </label>
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-500 absolute top-3 start-3.5" />
               <input
@@ -79,7 +100,7 @@ export const Login: React.FC<LoginProps> = ({ onSuccess }) => {
           </div>
 
           <button type="submit" disabled={loading} className="btn-primary w-full py-3">
-            {loading ? 'در حال ورود...' : 'ورود به پنل'}
+            {loading ? (isFa ? 'در حال ورود...' : 'Signing in...') : isFa ? 'ورود به پنل' : 'Sign In'}
           </button>
         </form>
       </div>

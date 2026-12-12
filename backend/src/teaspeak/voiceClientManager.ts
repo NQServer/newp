@@ -254,6 +254,57 @@ class OggOpusDemuxer {
   }
 }
 
+export interface AudioEqOptions {
+  eqPreset?: string;
+  eqBass?: number;
+  eqLowMid?: number;
+  eqMid?: number;
+  eqHighMid?: number;
+  eqTreble?: number;
+  loudnorm?: boolean;
+}
+
+const EQ_PRESETS: Record<string, [number, number, number, number, number]> = {
+  flat: [0, 0, 0, 0, 0],
+  bass_boost: [7, 4, 0, -1, 1],
+  vocal: [-2, 0, 4, 5, 2],
+  pop: [-1, 2, 4, 2, -1],
+  rock: [5, 2, -1, 3, 5],
+  electronic: [6, 3, -1, 2, 5],
+  treble_boost: [0, 0, 1, 4, 7],
+  soft: [2, 1, 0, -2, -3],
+};
+
+function buildAudioFilterChain(volFloat: string, eq?: AudioEqOptions): string {
+  const filters: string[] = [];
+  const preset = eq?.eqPreset || 'flat';
+  const bands: [number, number, number, number, number] =
+    preset !== 'custom' && EQ_PRESETS[preset]
+      ? EQ_PRESETS[preset]
+      : [
+          Number(eq?.eqBass || 0),
+          Number(eq?.eqLowMid || 0),
+          Number(eq?.eqMid || 0),
+          Number(eq?.eqHighMid || 0),
+          Number(eq?.eqTreble || 0),
+        ];
+
+  const freqs = [60, 230, 910, 3600, 14000];
+  bands.forEach((gain, idx) => {
+    const clamped = Math.max(-12, Math.min(12, Number(gain) || 0));
+    if (clamped !== 0) {
+      filters.push(`equalizer=f=${freqs[idx]}:t=q:w=1.1:g=${clamped}`);
+    }
+  });
+
+  if (eq?.loudnorm) {
+    filters.push('dynaudnorm=f=150:g=15');
+  }
+  filters.push(`volume=${volFloat}`);
+  filters.push('aresample=48000:async=1:first_pts=0');
+  return filters.join(',');
+}
+
 export interface VoiceBotSession {
   botId: string;
   client: Client;
@@ -263,6 +314,7 @@ export interface VoiceBotSession {
   ffmpegProc: ChildProcess | null;
   frameQueue: Buffer[];
   senderTimer: NodeJS.Timeout | null;
+  pacerActive: boolean;
   paused: boolean;
   manualStop: boolean;
   volume: number;
@@ -397,6 +449,7 @@ class VoiceClientManager extends EventEmitter {
       ffmpegProc: null,
       frameQueue: [],
       senderTimer: null,
+      pacerActive: false,
       paused: false,
       manualStop: false,
       volume: 50,
@@ -523,11 +576,12 @@ class VoiceClientManager extends EventEmitter {
     volume?: number;
     quality?: 'low' | 'medium' | 'high' | 'studio';
     useYtDlp?: boolean;
+    eq?: AudioEqOptions;
     onTrackEnd?: () => void;
   }): Promise<void> {
     const session = this.sessions.get(opts.botId);
     if (!session || !session.connected) {
-      throw new Error('بات هنوز به سرور متصل نیست. ابتدا دکمه «اتصال به چنل» را بزنید.');
+      throw new Error('Bot is not connected to the server yet.');
     }
 
     this.stopAudio(opts.botId);
@@ -535,8 +589,8 @@ class VoiceClientManager extends EventEmitter {
     const streamUrl = await this.resolveStreamUrl(opts.url, opts.useYtDlp !== false);
     const vol = Math.max(0, Math.min(100, opts.volume ?? session.volume ?? 50));
     const quality = opts.quality || session.quality || 'high';
-    const bitrateMap = { low: '48k', medium: '64k', high: '96k', studio: '128k' };
-    const bitrate = bitrateMap[quality] || '96k';
+    const bitrateMap = { low: '64k', medium: '96k', high: '128k', studio: '192k' };
+    const bitrate = bitrateMap[quality] || '128k';
 
     session.volume = vol;
     session.quality = quality;
@@ -546,16 +600,21 @@ class VoiceClientManager extends EventEmitter {
     session.onTrackEnd = opts.onTrackEnd;
 
     const volFloat = (vol / 100).toFixed(2);
+    const filterChain = buildAudioFilterChain(volFloat, opts.eq);
+    const isHttp = /^https?:\/\//i.test(streamUrl);
     const args = [
       '-hide_banner',
       '-loglevel',
       'error',
-      '-reconnect',
-      '1',
-      '-reconnect_streamed',
-      '1',
-      '-reconnect_delay_max',
-      '5',
+      '-fflags',
+      '+discardcorrupt+genpts',
+      '-probesize',
+      '128k',
+      '-analyzeduration',
+      '1000000',
+      ...(isHttp
+        ? ['-reconnect', '1', '-reconnect_at_eof', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5']
+        : []),
       '-i',
       streamUrl,
       '-vn',
@@ -563,6 +622,12 @@ class VoiceClientManager extends EventEmitter {
       'libopus',
       '-b:a',
       bitrate,
+      '-vbr',
+      'on',
+      '-compression_level',
+      '10',
+      '-packet_loss',
+      '5',
       '-ar',
       '48000',
       '-ac',
@@ -571,8 +636,8 @@ class VoiceClientManager extends EventEmitter {
       '20',
       '-application',
       'audio',
-      '-filter:a',
-      `volume=${volFloat}`,
+      '-af',
+      filterChain,
       '-f',
       'ogg',
       'pipe:1',
@@ -584,7 +649,7 @@ class VoiceClientManager extends EventEmitter {
     const demuxer = new OggOpusDemuxer();
     proc.stdout?.on('data', (chunk: Buffer) => {
       demuxer.push(chunk, (packet) => {
-        if (session.frameQueue.length < 250) {
+        if (session.frameQueue.length < 400) {
           session.frameQueue.push(packet);
         }
       });
@@ -594,7 +659,7 @@ class VoiceClientManager extends EventEmitter {
       if (session.ffmpegProc === proc) {
         session.ffmpegProc = null;
       }
-      if (!session.manualStop && code === 0) {
+      if (!session.manualStop && (code === 0 || session.frameQueue.length > 0)) {
         const checkDone = setInterval(() => {
           if (session.frameQueue.length === 0 || session.manualStop) {
             clearInterval(checkDone);
@@ -606,17 +671,46 @@ class VoiceClientManager extends EventEmitter {
       }
     });
 
-    session.senderTimer = setInterval(() => {
-      if (!session.connected || session.paused) return;
-      const frame = session.frameQueue.shift();
-      if (frame) {
-        try {
-          session.client.sendVoice(frame, 5);
-        } catch {
-          // Ignore transient UDP send error
+    // High-precision monotonic 20ms pacer with initial jitter pre-buffer (8 frames = 160ms)
+    session.pacerActive = true;
+    const FRAME_NS = 20_000_000n;
+    let startedPlayback = false;
+    let nextTickNs = process.hrtime.bigint() + FRAME_NS;
+
+    const pump = () => {
+      if (!session.pacerActive || !session.connected || session.manualStop) return;
+
+      if (!session.paused) {
+        if (!startedPlayback) {
+          if (session.frameQueue.length >= 8 || !session.ffmpegProc) {
+            startedPlayback = true;
+            nextTickNs = process.hrtime.bigint() + FRAME_NS;
+          }
         }
+        if (startedPlayback) {
+          const frame = session.frameQueue.shift();
+          if (frame) {
+            try {
+              session.client.sendVoice(frame, 5);
+            } catch {
+              // Ignore transient UDP send error
+            }
+          }
+        }
+      } else {
+        nextTickNs = process.hrtime.bigint() + FRAME_NS;
       }
-    }, 20);
+
+      const nowNs = process.hrtime.bigint();
+      nextTickNs += FRAME_NS;
+      if (nextTickNs < nowNs - 100_000_000n) {
+        nextTickNs = nowNs + FRAME_NS;
+      }
+      const delayMs = Math.max(1, Number((nextTickNs - nowNs) / 1_000_000n));
+      session.senderTimer = setTimeout(pump, delayMs);
+    };
+
+    session.senderTimer = setTimeout(pump, 20);
   }
 
   public pauseAudio(botId: string): void {
@@ -646,8 +740,9 @@ class VoiceClientManager extends EventEmitter {
     if (!session) return;
     session.manualStop = true;
     session.paused = false;
+    session.pacerActive = false;
     if (session.senderTimer) {
-      clearInterval(session.senderTimer);
+      clearTimeout(session.senderTimer);
       session.senderTimer = null;
     }
     if (session.ffmpegProc) {

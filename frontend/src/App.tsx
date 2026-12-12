@@ -14,7 +14,7 @@ import { PublicBotPlayerPage } from './pages/PublicBotPlayerPage';
 
 export function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
-  const [lang, setLang] = useState<Lang>('fa');
+  const [lang, setLang] = useState<Lang>(() => (localStorage.getItem('panel_lang') === 'fa' ? 'fa' : 'en'));
   const [activeTab, setActiveTab] = useState('dashboard');
 
   const [connected, setConnected] = useState(false);
@@ -25,6 +25,7 @@ export function App() {
   const [logs, setLogs] = useState<any[]>([]);
 
   useEffect(() => {
+    localStorage.setItem('panel_lang', lang);
     document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
     document.documentElement.lang = lang;
   }, [lang]);
@@ -81,11 +82,11 @@ export function App() {
 
   const playerMatch = window.location.pathname.match(/^\/player\/([^/]+)/);
   if (playerMatch) {
-    return <PublicBotPlayerPage slug={decodeURIComponent(playerMatch[1])} />;
+    return <PublicBotPlayerPage slug={decodeURIComponent(playerMatch[1])} lang={lang} setLang={setLang} />;
   }
 
   if (!authed) {
-    return <Login onSuccess={() => setAuthed(true)} />;
+    return <Login lang={lang} setLang={setLang} onSuccess={() => setAuthed(true)} />;
   }
 
   const t = translations[lang];
@@ -130,6 +131,7 @@ export function App() {
           )}
           {activeTab === 'flows' && (
             <FlowsManager
+              lang={lang}
               bots={bots}
               channels={channels}
               onRefresh={loadAll}
@@ -138,15 +140,16 @@ export function App() {
           )}
           {activeTab === 'musicBots' && (
             <MusicBotsPage
+              lang={lang}
               bots={bots}
               channels={channels}
               onRefresh={loadAll}
               onToggleBot={handleToggleBot}
             />
           )}
-          {activeTab === 'mediaLibrary' && <MediaLibraryPage bots={bots} />}
+          {activeTab === 'mediaLibrary' && <MediaLibraryPage lang={lang} bots={bots} />}
           {activeTab === 'server' && (
-            <ServerTree channels={channels} clients={clients} onRefresh={loadAll} />
+            <ServerTree lang={lang} channels={channels} clients={clients} onRefresh={loadAll} />
           )}
           {activeTab === 'settings' && <Settings lang={lang} onRefresh={loadAll} />}
         </main>

@@ -1,16 +1,20 @@
 import React from 'react';
 import { Hash, User, Zap, UserX } from 'lucide-react';
 import { api } from '../lib/api';
+import { Lang } from '../i18n/translations';
 
 interface ServerTreeProps {
+  lang?: Lang;
   channels: any[];
   clients: any[];
   onRefresh: () => void;
 }
 
-export const ServerTree: React.FC<ServerTreeProps> = ({ channels, clients, onRefresh }) => {
+export const ServerTree: React.FC<ServerTreeProps> = ({ lang = 'en', channels, clients, onRefresh }) => {
+  const isFa = lang === 'fa';
+
   const handlePoke = async (clid: string) => {
-    const msg = window.prompt('متن پیام Poke:');
+    const msg = window.prompt(isFa ? 'متن پیام Poke:' : 'Poke message:');
     if (!msg) return;
     await api(`/server/clients/${clid}/poke`, {
       method: 'POST',
@@ -19,10 +23,10 @@ export const ServerTree: React.FC<ServerTreeProps> = ({ channels, clients, onRef
   };
 
   const handleKick = async (clid: string) => {
-    if (!window.confirm('کاربر از سرور کیک شود؟')) return;
+    if (!window.confirm(isFa ? 'کاربر از سرور کیک شود؟' : 'Kick this user from server?')) return;
     await api(`/server/clients/${clid}/kick`, {
       method: 'POST',
-      body: JSON.stringify({ reasonid: 5, reasonmsg: 'Kicked via TeaManager' }),
+      body: JSON.stringify({ reasonid: 5, reasonmsg: 'Kicked via Jacob Panel' }),
     });
     onRefresh();
   };
@@ -30,15 +34,19 @@ export const ServerTree: React.FC<ServerTreeProps> = ({ channels, clients, onRef
   return (
     <div className="glass-card rounded-2xl p-6 space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="font-semibold text-white">درخت چنل‌ها و کاربران آنلاین TeaSpeak</h3>
+        <h3 className="font-semibold text-white">
+          {isFa ? 'درخت چنل‌ها و کاربران آنلاین TeaSpeak' : 'Server Channels & Online Clients'}
+        </h3>
         <span className="text-xs text-slate-400">
-          {channels.length} چنل | {clients.length} کلاینت
+          {channels.length} {isFa ? 'چنل' : 'Channels'} | {clients.length} {isFa ? 'کلاینت' : 'Clients'}
         </span>
       </div>
 
       {channels.length === 0 ? (
         <p className="text-sm text-slate-400 text-center py-8">
-          چنلی یافت نشد. ابتدا اتصال به سرور TeaSpeak را در بخش تنظیمات برقرار کنید.
+          {isFa
+            ? 'چنلی یافت نشد. ابتدا اتصال به سرور را در بخش تنظیمات برقرار کنید.'
+            : 'No channels found. Connect to your TeaSpeak server in Settings first.'}
         </p>
       ) : (
         <div className="space-y-2">
@@ -52,7 +60,9 @@ export const ServerTree: React.FC<ServerTreeProps> = ({ channels, clients, onRef
                     <span>{ch.channel_name}</span>
                     <span className="text-[11px] text-slate-500">(#{ch.cid})</span>
                   </div>
-                  <span className="text-xs text-slate-400">{chClients.length} کاربر</span>
+                  <span className="text-xs text-slate-400">
+                    {chClients.length} {isFa ? 'کاربر' : 'users'}
+                  </span>
                 </div>
 
                 {chClients.length > 0 && (

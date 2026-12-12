@@ -257,15 +257,11 @@ export async function handleTempChannelEnter(
     'INSERT OR REPLACE INTO temp_channels (cid, bot_id, owner_cldbid, owner_name, channel_name, empty_since_ms) VALUES (?, ?, ?, ?, ?, NULL)'
   ).run(newCid, botId, cldbid, nick, chName);
 
-  const emptyMinutes = Math.max(1, cfg.tempEmptyDeleteMinutes || 10);
+  const emptyMinutes = Math.max(1, Number(cfg.tempEmptyDeleteMinutes) || 10);
   const defaultPm =
-    `✅ چنل موقت شما با موفقیت ساخته شد!\n` +
-    `📌 نام چنل: {channel}\n` +
-    `🔑 رمز عبور: {password}\n` +
-    `👑 دسترسی Channel Admin به شما داده شد.\n\n` +
-    `⚠️ قوانین چنل موقت:\n` +
-    `• در صورت خالی ماندن چنل به مدت {minutes} دقیقه، چنل به صورت خودکار حذف خواهد شد.\n` +
-    `• لطفاً قوانین سرور را در چنل خود رعایت فرمایید.`;
+    `Channel Created: {channel} | Password: {password} | ` +
+    `You have been granted Channel Admin. ` +
+    `Rules: Empty channels are automatically deleted after {minutes} minute(s).`;
 
   const pmMsg = (cfg.tempPmTemplate || defaultPm)
     .replace(/\{username\}/g, nick)
@@ -273,9 +269,19 @@ export async function handleTempChannelEnter(
     .replace(/\{password\}/g, password)
     .replace(/\{minutes\}/g, String(emptyMinutes));
 
-  await teaSpeak.sendTextMessage(1, event.clid, pmMsg).catch(() => {});
+  // Wait briefly after clientmove so TeaSpeak delivers the PM reliably
+  await new Promise((r) => setTimeout(r, 400));
+  let pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg).catch(() => false);
+  if (!pmOk) {
+    await new Promise((r) => setTimeout(r, 350));
+    pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg).catch(() => false);
+  }
+  if (!pmOk) {
+    // Fallback to clientpoke so user always receives the password
+    await teaSpeak.pokeClient(event.clid, `Channel: ${chName} | Pass: ${password}`).catch(() => {});
+  }
 
-  return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password})`;
+  return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password}, pm=${pmOk ? 'sent' : 'poked'})`;
 }
 
 async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Promise<string | null> {
@@ -288,7 +294,7 @@ async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Pro
     teaSpeak.getClientList(),
   ]);
   const chSet = new Set(channels.map((c) => String(c.cid)));
-  const emptyLimitMs = Math.max(1, cfg.tempEmptyDeleteMinutes || 10) * 60 * 1000;
+  const emptyLimitMs = Math.max(1, Number(cfg.tempEmptyDeleteMinutes) || 10) * 60 * 1000;
   const now = Date.now();
   let deleted = 0;
 
@@ -307,13 +313,20 @@ async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Pro
         db.prepare('UPDATE temp_channels SET empty_since_ms = NULL WHERE cid = ?').run(row.cid);
       }
     } else {
-      if (row.empty_since_ms === null) {
+      if (row.empty_since_ms === null || row.empty_since_ms === undefined) {
         db.prepare('UPDATE temp_channels SET empty_since_ms = ? WHERE cid = ?').run(now, row.cid);
       } else if (now - Number(row.empty_since_ms) >= emptyLimitMs) {
-        const res = await teaSpeak.deleteChannel(row.cid, true).catch(() => ({ ok: false }));
-        if (res.ok) {
+        const res: any = await teaSpeak.deleteChannel(row.cid, true).catch((e) => ({ ok: false, message: e?.message }));
+        if (res?.ok) {
           db.prepare('DELETE FROM temp_channels WHERE cid = ?').run(row.cid);
           deleted++;
+        } else {
+          // Retry with force=0 in case server rejects force=1
+          const res2: any = await teaSpeak.deleteChannel(row.cid, false).catch(() => ({ ok: false }));
+          if (res2?.ok) {
+            db.prepare('DELETE FROM temp_channels WHERE cid = ?').run(row.cid);
+            deleted++;
+          }
         }
       }
     }
