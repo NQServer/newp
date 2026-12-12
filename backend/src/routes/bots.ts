@@ -43,7 +43,15 @@ router.put('/:id', async (req, res) => {
 
   const { name, config, enabled } = req.body || {};
   const nextName = name ?? existing.name;
-  const nextConfig = config ?? existing.config;
+  const nextConfig = config
+    ? {
+        ...config,
+        identityString:
+          config.identityString && config.identityString !== '[object Object]'
+            ? config.identityString
+            : existing.config?.identityString,
+      }
+    : existing.config;
   const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled;
 
   db.prepare('UPDATE bots SET name = ?, config_json = ?, enabled = ? WHERE id = ?').run(

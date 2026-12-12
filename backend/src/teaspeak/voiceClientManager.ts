@@ -1,6 +1,7 @@
 import { spawn, execFile, ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
+import * as tsClientPkg from '@honeybbq/teamspeak-client';
 import {
   Client,
   generateIdentity,
@@ -9,6 +10,52 @@ import {
   listChannels,
   listClients,
 } from '@honeybbq/teamspeak-client';
+
+function serializeIdentity(identity: any): string {
+  const pkgAny = tsClientPkg as any;
+  if (typeof pkgAny.identityToString === 'function') {
+    const s = pkgAny.identityToString(identity);
+    if (s && s !== '[object Object]') return String(s);
+  }
+  for (const fn of ['exportString', 'export', 'serialize', 'toBase64']) {
+    if (typeof identity?.[fn] === 'function') {
+      const s = identity[fn]();
+      if (s && s !== '[object Object]') return String(s);
+    }
+  }
+  if (typeof identity?.toString === 'function') {
+    const s = identity.toString();
+    if (s && s !== '[object Object]') return String(s);
+  }
+  // Infallible property-level serialization (handles Uint8Array, Buffer, bigint)
+  return 'JSON:' + JSON.stringify(identity, (_k, v) => {
+    if (typeof v === 'bigint') return { __bigint: v.toString() };
+    if (v instanceof Uint8Array || Buffer.isBuffer(v)) {
+      return { __b64: Buffer.from(v).toString('base64') };
+    }
+    if (v && v.type === 'Buffer' && Array.isArray(v.data)) {
+      return { __b64: Buffer.from(v.data).toString('base64') };
+    }
+    return v;
+  });
+}
+
+function deserializeIdentity(raw: string | undefined, secLevel: number) {
+  if (!raw || raw === '[object Object]') {
+    return generateIdentity(secLevel);
+  }
+  if (raw.startsWith('JSON:')) {
+    const template = generateIdentity(secLevel);
+    const parsed = JSON.parse(raw.slice(5), (_k, v) => {
+      if (v && typeof v === 'object' && '__bigint' in v) return BigInt(v.__bigint);
+      if (v && typeof v === 'object' && '__b64' in v) return new Uint8Array(Buffer.from(v.__b64, 'base64'));
+      return v;
+    });
+    const restored = Object.create(Object.getPrototypeOf(template));
+    return Object.assign(restored, parsed);
+  }
+  return identityFromString(raw);
+}
 import fs from 'fs';
 import path from 'path';
 import { config } from '../config';
@@ -147,21 +194,13 @@ class VoiceClientManager extends EventEmitter {
     }
 
     const secLevel = Math.max(8, Math.min(20, opts.securityLevel || 8));
-    let identity = generateIdentity(secLevel);
-    if (opts.identityString) {
-      try {
-        identity = identityFromString(opts.identityString);
-      } catch {
-        identity = generateIdentity(secLevel);
-      }
+    let identity;
+    try {
+      identity = deserializeIdentity(opts.identityString, secLevel);
+    } catch {
+      identity = generateIdentity(secLevel);
     }
-    const idAny = identity as any;
-    const exportedIdentity =
-      typeof idAny.exportString === 'function'
-        ? idAny.exportString()
-        : typeof idAny.toString === 'function'
-        ? idAny.toString()
-        : '';
+    const exportedIdentity = serializeIdentity(identity);
 
     const nick = (opts.nickname || 'Jacob Bot').slice(0, 30);
     opts.onLog?.(`Connecting UDP client "${nick}" -> ${address} (level ${secLevel})...`);
