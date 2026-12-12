@@ -537,7 +537,7 @@ class VoiceClientManager extends EventEmitter {
     const session = this.sessions.get(botId);
     if (session && session.connected && targetClid) {
       try {
-        await sendTextMessage(session.client, 1, Number(targetClid), message);
+        await sendTextMessage(session.client, 1, BigInt(targetClid), message);
         return;
       } catch {
         // Fallback to ServerQuery
