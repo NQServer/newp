@@ -39,6 +39,9 @@ router.post('/:botId/spawn', async (req, res) => {
     return res.status(404).json({ error: 'Music bot not found' });
   }
   const cfg = bot.config as MusicBotConfig;
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+  const detectedBaseUrl = hostHeader ? `${proto}://${hostHeader}` : (cfg as any).panelBaseUrl || '';
   botEngine.log(bot.id, 'info', `[${bot.name}] Connecting as normal client to channel #${cfg.channelId || '1'}...`);
   try {
     const connected = await voiceClientManager.connectBotClient({
@@ -85,6 +88,38 @@ router.post('/:botId/spawn', async (req, res) => {
             await controlMusicBot(bot.id, cfg, 'stop');
           } else if ((cmd === 'vol' || cmd === 'volume') && arg) {
             await controlMusicBot(bot.id, cfg, 'volume', { volume: parseInt(arg, 10) });
+          } else if (cmd === 'link') {
+            const freshBot = botEngine.getBot(bot.id);
+            const fCfg = (freshBot?.config || cfg) as any;
+            const allowed = await voiceClientManager.isClientRankedOrAllowed(
+              bot.id,
+              msg.invokerId,
+              fCfg.allowedGroupIds
+            );
+            if (!allowed) {
+              await voiceClientManager.sendPrivateMessage(
+                bot.id,
+                msg.invokerId,
+                '⛔ Only admins and ranked users can request the player link.'
+              );
+              return;
+            }
+            if (!fCfg.userPanelEnabled) {
+              await voiceClientManager.sendPrivateMessage(
+                bot.id,
+                msg.invokerId,
+                'ℹ️ User player panel is not enabled for this bot yet.'
+              );
+              return;
+            }
+            const slug = (fCfg.userPanelSlug || bot.id).trim();
+            const base = (fCfg.panelBaseUrl || process.env.PUBLIC_URL || '').replace(/\/$/, '');
+            const url = base ? `${base}/player/${encodeURIComponent(slug)}` : `/player/${encodeURIComponent(slug)}`;
+            await voiceClientManager.sendPrivateMessage(
+              bot.id,
+              msg.invokerId,
+              `🔗 MusicBot Player Panel: ${url}`
+            );
           }
         } catch (err: any) {
           botEngine.log(bot.id, 'error', `[${bot.name}] Chat command error: ${err.message}`);
@@ -97,7 +132,8 @@ router.post('/:botId/spawn', async (req, res) => {
       teaspeakClientId: connected.clid,
       identityString: connected.identityString,
       shouldBeConnected: true,
-    };
+      panelBaseUrl: detectedBaseUrl || (cfg as any).panelBaseUrl || '',
+    } as any;
     db.prepare("UPDATE bots SET config_json = ?, last_error = '' WHERE id = ?").run(
       JSON.stringify(nextCfg),
       bot.id

@@ -11,6 +11,8 @@ import {
   identityFromString,
   clientMove,
   listClients,
+  sendTextMessage,
+  getClientInfo,
 } from '@honeybbq/teamspeak-client';
 import { config } from '../config';
 import { db } from '../db/database';
@@ -529,6 +531,55 @@ class VoiceClientManager extends EventEmitter {
 
     this.sessions.set(opts.botId, session);
     return { clid: session.clid || 'client', identityString: exportedIdentity };
+  }
+
+  public async sendPrivateMessage(botId: string, targetClid: string, message: string): Promise<void> {
+    const session = this.sessions.get(botId);
+    if (session && session.connected && targetClid) {
+      try {
+        await sendTextMessage(session.client, 1, Number(targetClid), message);
+        return;
+      } catch {
+        // Fallback to ServerQuery
+      }
+    }
+    if (targetClid) {
+      await teaSpeak.sendTextMessage(1, targetClid, message).catch(() => {});
+    }
+  }
+
+  public async isClientRankedOrAllowed(
+    botId: string,
+    invokerId: string,
+    allowedGroupIds?: string[]
+  ): Promise<boolean> {
+    if (!invokerId) return false;
+    let groupsRaw = '';
+    const session = this.sessions.get(botId);
+    if (session && session.connected) {
+      try {
+        const info: any = await getClientInfo(session.client, Number(invokerId));
+        groupsRaw = String(info?.client_servergroups || info?.servergroups || '');
+      } catch {
+        // Fallback to ServerQuery
+      }
+    }
+    if (!groupsRaw) {
+      const sqInfo = await teaSpeak.getClientInfo(invokerId).catch(() => null);
+      groupsRaw = String(sqInfo?.client_servergroups || '');
+    }
+    const groups = groupsRaw
+      .split(',')
+      .map((g) => g.trim())
+      .filter(Boolean);
+    if (groups.length === 0) return false;
+
+    const allowed = (allowedGroupIds || []).map((g) => String(g).trim()).filter(Boolean);
+    if (allowed.length > 0) {
+      return groups.some((g) => allowed.includes(g));
+    }
+    // Default: any server group other than Guest (8 / 0)
+    return groups.some((g) => g !== '8' && g !== '0');
   }
 
   public async disconnectBotClient(botId: string): Promise<void> {

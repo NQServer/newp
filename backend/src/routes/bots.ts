@@ -51,6 +51,12 @@ router.put('/:id', async (req, res) => {
           config.identityString && config.identityString !== '[object Object]'
             ? config.identityString
             : existing.config?.identityString,
+        panelBaseUrl:
+          config.panelBaseUrl ||
+          existing.config?.panelBaseUrl ||
+          (req.get('host')
+            ? `${String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim()}://${String(req.headers['x-forwarded-host'] || req.get('host')).split(',')[0].trim()}`
+            : ''),
       }
     : existing.config;
   const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled;

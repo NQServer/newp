@@ -172,7 +172,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         },
       },
       temp_channel: {
-        name: isFa ? '{isFa ? 'بات ساخت چنل موقت' : 'Temp Channel Bot'}' : 'Temporary Channel Creator',
+        name: isFa ? 'بات ساخت چنل موقت' : 'Temporary Channel Creator',
         type: 'automation',
         config: {
           flowType: 'temp_channel',
@@ -245,7 +245,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
     if (b.type === 'count' && b.config?.mode === 'staff') {
       return { label: isFa ? 'شمارنده استاف آنلاین' : 'Staff Counter', icon: UserCheck, color: 'text-emerald-400 bg-emerald-500/15' };
     }
-    if (b.type === 'count') return { label: isFa ? '{isFa ? 'شمارنده آنلاین سرور' : 'Online Counter'}' : 'Online Counter', icon: Users, color: 'text-cyan-400 bg-cyan-500/15' };
+    if (b.type === 'count') return { label: isFa ? 'شمارنده آنلاین سرور' : 'Online Counter', icon: Users, color: 'text-cyan-400 bg-cyan-500/15' };
     if (b.config?.flowType === 'support_poke' || b.config?.supportPokeEnabled) {
       return { label: isFa ? 'پوک استاف ساپورت' : 'Support Poke', icon: ShieldAlert, color: 'text-rose-400 bg-rose-500/15' };
     }
@@ -253,7 +253,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
       return { label: isFa ? 'چنل موقت خودکار' : 'Temp Channel Bot', icon: FolderPlus, color: 'text-teal-400 bg-teal-500/15' };
     }
     if (b.config?.flowType === 'afk_mover' || b.config?.afkMoverEnabled) {
-      return { label: isFa ? '{isFa ? 'انتقال خودکار AFK' : 'AFK Mover'}' : 'AFK Mover', icon: Moon, color: 'text-indigo-400 bg-indigo-500/15' };
+      return { label: isFa ? 'انتقال خودکار AFK' : 'AFK Mover', icon: Moon, color: 'text-indigo-400 bg-indigo-500/15' };
     }
     return { label: isFa ? 'ولکام و موزیک خوشامد' : 'Welcome Bot', icon: Sparkles, color: 'text-violet-400 bg-violet-500/15' };
   };
