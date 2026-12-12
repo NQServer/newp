@@ -83,10 +83,19 @@ export function getAllMusicRuntimeStates(): MusicRuntimeState[] {
   return Array.from(runtimeStates.values());
 }
 
-export function getPlaylistTracks(playlistId: string) {
+export function resolvePlaylistId(playlistId?: string): string {
+  if (playlistId) return playlistId;
+  const def = db
+    .prepare('SELECT id FROM playlists WHERE is_autodj_default = 1 LIMIT 1')
+    .get() as { id: string } | undefined;
+  return def?.id || 'pl_autodj_default';
+}
+
+export function getPlaylistTracks(playlistId?: string) {
+  const pid = resolvePlaylistId(playlistId);
   return db
     .prepare('SELECT * FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC')
-    .all(playlistId) as any[];
+    .all(pid) as any[];
 }
 
 export function formatMusicBotNickname(
@@ -134,19 +143,37 @@ export async function playTrackOnTeaSpeak(
     quality: cfg.audioQuality || 'high',
     useYtDlp: cfg.resolveWithYtDlp !== false,
     onTrackEnd: () => {
-      if (state.autoDjActive && cfg.autoDjPlaylistId) {
-        controlMusicBot(botId, cfg, 'next').catch(() => {});
-      } else {
-        state.isPlaying = false;
-        state.isPaused = false;
-        syncBotNicknameOnServer(botId, cfg, null, 'stopped').catch(() => {});
+      if (state.autoDjActive) {
+        if (cfg.repeat === 'one' && state.currentTrack) {
+          playTrackOnTeaSpeak(botId, cfg, state.currentTrack).catch(() => {});
+          return;
+        }
+        const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
+        if (tracks.length > 0) {
+          if (cfg.repeat === 'none' && !cfg.shuffle && state.queueIndex >= tracks.length - 1) {
+            state.isPlaying = false;
+            state.isPaused = false;
+            syncBotNicknameOnServer(botId, cfg, null, 'stopped').catch(() => {});
+            return;
+          }
+          controlMusicBot(botId, cfg, 'next').catch(() => {});
+          return;
+        }
+        if (cfg.autoDjRadioUrl) {
+          controlMusicBot(botId, cfg, 'radio', { url: cfg.autoDjRadioUrl }).catch(() => {});
+          return;
+        }
       }
+      state.isPlaying = false;
+      state.isPaused = false;
+      syncBotNicknameOnServer(botId, cfg, null, 'stopped').catch(() => {});
     },
   });
 
   state.currentTrack = track;
   state.isPlaying = true;
   state.isPaused = false;
+  state.emptySinceMs = null;
   await syncBotNicknameOnServer(botId, cfg, track.title, 'playing');
 }
 
@@ -214,6 +241,7 @@ export async function controlMusicBot(
       voiceClientManager.resumeAudio(botId);
       state.isPaused = false;
       state.isPlaying = true;
+      state.emptySinceMs = null;
       await syncBotNicknameOnServer(botId, cfg, state.currentTrack?.title || null, 'playing');
       break;
     }
@@ -272,6 +300,59 @@ export async function controlMusicBot(
   return state;
 }
 
+async function getHumanListenerCount(botId: string, cfg: MusicBotConfig): Promise<number | null> {
+  if (!cfg.channelId) return null;
+  const direct = await voiceClientManager.getChannelListenersCount(botId, cfg.channelId);
+  if (direct !== null) return direct;
+
+  try {
+    const clients = await teaSpeak.getClientList();
+    const botClids = voiceClientManager.getConnectedClids();
+    const myClid = voiceClientManager.getSession(botId)?.clid || cfg.teaspeakClientId || '';
+    return clients.filter((c) => {
+      if (String(c.cid) !== String(cfg.channelId)) return false;
+      if (c.client_type !== '0') return false;
+      const clid = String(c.clid || '');
+      if (clid && (clid === String(myClid) || botClids.has(clid))) return false;
+      return true;
+    }).length;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkEmptyAndAutoPauseResume(
+  botId: string,
+  cfg: MusicBotConfig
+): Promise<string | null> {
+  if (!cfg.autoPauseWhenEmpty || !cfg.channelId) return null;
+  if (!voiceClientManager.isConnected(botId)) return null;
+
+  const state = getMusicRuntimeState(botId, cfg);
+  const listeners = await getHumanListenerCount(botId, cfg);
+  if (listeners === null) return null;
+
+  const pauseDelayMs = Math.max(3, cfg.emptyPauseDelaySec ?? 15) * 1000;
+
+  if (listeners === 0) {
+    if (state.isPlaying && !state.isPaused) {
+      if (state.emptySinceMs === null) {
+        state.emptySinceMs = Date.now();
+      } else if (Date.now() - state.emptySinceMs >= pauseDelayMs) {
+        await controlMusicBot(botId, cfg, 'pause');
+        return 'Auto-paused (channel empty)';
+      }
+    }
+  } else if (listeners > 0) {
+    state.emptySinceMs = null;
+    if (state.isPaused && cfg.autoResumeOnJoin) {
+      await controlMusicBot(botId, cfg, 'resume');
+      return 'Auto-resumed (listener joined)';
+    }
+  }
+  return null;
+}
+
 export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise<string> {
   const state = getMusicRuntimeState(botId, cfg);
   const connected = voiceClientManager.isConnected(botId);
@@ -314,27 +395,8 @@ export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise
 
   // Empty channel auto-pause & exact-spot auto-resume
   if (cfg.autoPauseWhenEmpty && cfg.channelId) {
-    const clients = await teaSpeak.getClientList().catch(() => []);
-    const listeners = clients.filter(
-      (c) => String(c.cid) === String(cfg.channelId) && c.client_type === '0'
-    ).length;
-
-    const pauseDelayMs = Math.max(3, cfg.emptyPauseDelaySec ?? 15) * 1000;
-
-    if (listeners === 0 && state.isPlaying && !state.isPaused) {
-      if (state.emptySinceMs === null) {
-        state.emptySinceMs = Date.now();
-      } else if (Date.now() - state.emptySinceMs >= pauseDelayMs) {
-        await controlMusicBot(botId, cfg, 'pause');
-        return 'Auto-paused (channel empty)';
-      }
-    } else if (listeners > 0) {
-      state.emptySinceMs = null;
-      if (state.isPaused && cfg.autoResumeOnJoin) {
-        await controlMusicBot(botId, cfg, 'resume');
-        return 'Auto-resumed (listener joined)';
-      }
-    }
+    const activityMsg = await checkEmptyAndAutoPauseResume(botId, cfg);
+    if (activityMsg) return activityMsg;
   }
 
   // Auto-DJ: start playing if active & idle

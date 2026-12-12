@@ -10,6 +10,7 @@ import {
   controlMusicBot,
   getAllMusicRuntimeStates,
   getMusicRuntimeState,
+  checkEmptyAndAutoPauseResume,
   MusicBotConfig,
 } from '../bots/musicBot';
 
@@ -52,6 +53,14 @@ router.post('/:botId/spawn', async (req, res) => {
       onLog: (m) => botEngine.log(bot.id, 'info', `[${bot.name}] ${m}`),
       onDisconnected: (reason) => {
         botEngine.log(bot.id, 'warn', `[${bot.name}] Client disconnected: ${reason}`);
+      },
+      onChannelActivity: () => {
+        const fresh = botEngine.getBot(bot.id);
+        if (fresh) {
+          checkEmptyAndAutoPauseResume(bot.id, fresh.config as MusicBotConfig)
+            .then((m) => { if (m) botEngine.log(bot.id, 'info', `[${bot.name}] ${m}`); })
+            .catch(() => {});
+        }
       },
       onTextMessage: async (msg) => {
         const prefix = cfg.commandPrefix || '!';
@@ -96,6 +105,7 @@ router.post('/:botId/spawn', async (req, res) => {
     const st = getMusicRuntimeState(bot.id, nextCfg);
     st.connectedToServer = true;
 
+    await botEngine.ensureBotLoop(bot.id, true);
     botEngine.log(bot.id, 'info', `[${bot.name}] Connected as normal client (clid=${connected.clid}) in channel #${cfg.channelId}`);
     res.json({ ok: true, spawned: connected, bot: botEngine.getBot(bot.id) });
   } catch (err: any) {
@@ -113,6 +123,7 @@ router.post('/:botId/disconnect', async (req, res) => {
   const cfg = bot.config as MusicBotConfig;
   try {
     await controlMusicBot(bot.id, cfg, 'stop').catch(() => {});
+    botEngine.stopBot(bot.id);
     await voiceClientManager.disconnectBotClient(bot.id);
     const nextCfg: MusicBotConfig = {
       ...cfg,

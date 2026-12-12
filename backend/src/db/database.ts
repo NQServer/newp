@@ -154,6 +154,14 @@ export function initDatabase() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS bot_identities (
+      bot_id TEXT PRIMARY KEY,
+      identity_string TEXT NOT NULL,
+      uid TEXT DEFAULT '',
+      security_level INTEGER NOT NULL DEFAULT 8,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS bot_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       bot_id TEXT,

@@ -1,68 +1,201 @@
 import { spawn, execFile, ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import * as tsClientPkg from '@honeybbq/teamspeak-client';
 import {
   Client,
   generateIdentity,
   identityFromString,
   clientMove,
-  listChannels,
   listClients,
 } from '@honeybbq/teamspeak-client';
+import { config } from '../config';
+import { db } from '../db/database';
+import { normalizeHostAndPort, escapeTS } from './queryClient';
+import { teaSpeak } from './connector';
+
+const execFileAsync = promisify(execFile);
+
+function extractUid(identity: any): string {
+  if (!identity) return '';
+  for (const k of ['uid', 'uniqueId', 'uniqueID', 'clientUniqueIdentifier']) {
+    if (typeof identity[k] === 'string' && identity[k]) return identity[k];
+  }
+  for (const fn of ['getUid', 'uidString', 'uniqueId']) {
+    if (typeof identity[fn] === 'function') {
+      try {
+        const v = identity[fn]();
+        if (typeof v === 'string' && v) return v;
+      } catch {
+        // Ignore
+      }
+    }
+  }
+  return '';
+}
+
+function encodeComplex(val: any, depth = 0): any {
+  if (depth > 8 || val === null || val === undefined) return val;
+  if (typeof val === 'bigint') return { __type: 'bigint', v: val.toString() };
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return val;
+
+  // Node.js crypto KeyObject (private / public / secret)
+  if (typeof val === 'object' && typeof val.export === 'function' && typeof val.type === 'string') {
+    try {
+      if (val.type === 'private') {
+        const der = val.export({ format: 'der', type: 'pkcs8' }) as Buffer;
+        return { __type: 'privkey', v: der.toString('base64') };
+      }
+      if (val.type === 'public') {
+        const der = val.export({ format: 'der', type: 'spki' }) as Buffer;
+        return { __type: 'pubkey', v: der.toString('base64') };
+      }
+      if (val.type === 'secret') {
+        const raw = val.export() as Buffer;
+        return { __type: 'seckey', v: raw.toString('base64') };
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  if (Buffer.isBuffer(val)) {
+    return { __type: 'buffer', v: val.toString('base64') };
+  }
+  if (val instanceof Uint8Array) {
+    return { __type: 'u8', v: Buffer.from(val).toString('base64') };
+  }
+  if (val instanceof ArrayBuffer) {
+    return { __type: 'ab', v: Buffer.from(val).toString('base64') };
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => encodeComplex(item, depth + 1));
+  }
+  if (typeof val === 'object') {
+    const out: Record<string, any> = {};
+    for (const key of Object.getOwnPropertyNames(val)) {
+      const prop = val[key];
+      if (typeof prop === 'function') continue;
+      out[key] = encodeComplex(prop, depth + 1);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function decodeComplex(val: any): any {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(decodeComplex);
+  if (val.__type === 'bigint') return BigInt(val.v);
+  if (val.__type === 'buffer') return Buffer.from(val.v, 'base64');
+  if (val.__type === 'u8') return new Uint8Array(Buffer.from(val.v, 'base64'));
+  if (val.__type === 'ab') {
+    const b = Buffer.from(val.v, 'base64');
+    return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  }
+  if (val.__type === 'privkey') {
+    return crypto.createPrivateKey({ key: Buffer.from(val.v, 'base64'), format: 'der', type: 'pkcs8' });
+  }
+  if (val.__type === 'pubkey') {
+    return crypto.createPublicKey({ key: Buffer.from(val.v, 'base64'), format: 'der', type: 'spki' });
+  }
+  if (val.__type === 'seckey') {
+    return crypto.createSecretKey(Buffer.from(val.v, 'base64'));
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(val)) {
+    out[k] = decodeComplex(v);
+  }
+  return out;
+}
 
 function serializeIdentity(identity: any): string {
+  const origUid = extractUid(identity);
   const pkgAny = tsClientPkg as any;
+
+  const candidates: string[] = [];
   if (typeof pkgAny.identityToString === 'function') {
-    const s = pkgAny.identityToString(identity);
-    if (s && s !== '[object Object]') return String(s);
+    try {
+      const s = pkgAny.identityToString(identity);
+      if (typeof s === 'string' && s && s !== '[object Object]') candidates.push(s);
+    } catch {
+      // Ignore
+    }
   }
   for (const fn of ['exportString', 'export', 'serialize', 'toBase64']) {
     if (typeof identity?.[fn] === 'function') {
-      const s = identity[fn]();
-      if (s && s !== '[object Object]') return String(s);
+      try {
+        const s = identity[fn]();
+        if (typeof s === 'string' && s && s !== '[object Object]') candidates.push(s);
+      } catch {
+        // Ignore
+      }
     }
   }
-  if (typeof identity?.toString === 'function') {
-    const s = identity.toString();
-    if (s && s !== '[object Object]') return String(s);
+
+  // Verify round-trip with identityFromString before trusting any string export
+  for (const s of candidates) {
+    try {
+      const check = identityFromString(s);
+      if (check && typeof check === 'object') {
+        const checkUid = extractUid(check);
+        if (!origUid || !checkUid || origUid === checkUid) {
+          return s;
+        }
+      }
+    } catch {
+      // Exported string couldn't be round-tripped; try next or fallback
+    }
   }
-  // Infallible property-level serialization (handles Uint8Array, Buffer, bigint)
-  return 'JSON:' + JSON.stringify(identity, (_k, v) => {
-    if (typeof v === 'bigint') return { __bigint: v.toString() };
-    if (v instanceof Uint8Array || Buffer.isBuffer(v)) {
-      return { __b64: Buffer.from(v).toString('base64') };
-    }
-    if (v && v.type === 'Buffer' && Array.isArray(v.data)) {
-      return { __b64: Buffer.from(v.data).toString('base64') };
-    }
-    return v;
-  });
+
+  return 'JSON2:' + JSON.stringify(encodeComplex(identity));
 }
 
-function deserializeIdentity(raw: string | undefined, secLevel: number) {
-  if (!raw || raw === '[object Object]') {
-    return generateIdentity(secLevel);
+function deserializeIdentity(raw: string | undefined, secLevel: number, onLog?: (m: string) => void): any {
+  if (!raw || raw === '[object Object]' || !raw.trim()) {
+    return null;
   }
+
+  if (raw.startsWith('JSON2:')) {
+    try {
+      const template = generateIdentity(secLevel);
+      const parsed = decodeComplex(JSON.parse(raw.slice(6)));
+      const restored = Object.create(Object.getPrototypeOf(template));
+      Object.assign(restored, parsed);
+      return restored;
+    } catch (err: any) {
+      onLog?.(`Identity JSON2 restore failed: ${err?.message || err}`);
+      return null;
+    }
+  }
+
   if (raw.startsWith('JSON:')) {
-    const template = generateIdentity(secLevel);
-    const parsed = JSON.parse(raw.slice(5), (_k, v) => {
-      if (v && typeof v === 'object' && '__bigint' in v) return BigInt(v.__bigint);
-      if (v && typeof v === 'object' && '__b64' in v) return new Uint8Array(Buffer.from(v.__b64, 'base64'));
-      return v;
-    });
-    const restored = Object.create(Object.getPrototypeOf(template));
-    return Object.assign(restored, parsed);
+    try {
+      const template = generateIdentity(secLevel);
+      const parsed = JSON.parse(raw.slice(5), (_k, v) => {
+        if (v && typeof v === 'object' && '__bigint' in v) return BigInt(v.__bigint);
+        if (v && typeof v === 'object' && '__b64' in v) return new Uint8Array(Buffer.from(v.__b64, 'base64'));
+        return v;
+      });
+      const restored = Object.create(Object.getPrototypeOf(template));
+      Object.assign(restored, parsed);
+      return restored;
+    } catch (err: any) {
+      onLog?.(`Identity JSON restore failed: ${err?.message || err}`);
+      return null;
+    }
   }
-  return identityFromString(raw);
-}
-import fs from 'fs';
-import path from 'path';
-import { config } from '../config';
-import { teaSpeak } from './connector';
-import { normalizeHostAndPort, escapeTS } from './queryClient';
 
-const execFileAsync = promisify(execFile);
+  try {
+    return identityFromString(raw);
+  } catch (err: any) {
+    onLog?.(`identityFromString failed: ${err?.message || err}`);
+    return null;
+  }
+}
 
 class OggOpusDemuxer {
   private buffer = Buffer.alloc(0);
@@ -73,7 +206,6 @@ class OggOpusDemuxer {
     this.buffer = Buffer.concat([this.buffer, chunk]);
 
     while (this.buffer.length >= 27) {
-      // Sync to "OggS"
       if (
         this.buffer[0] !== 0x4f ||
         this.buffer[1] !== 0x67 ||
@@ -116,7 +248,6 @@ class OggOpusDemuxer {
           this.packetParts = [];
 
           if (fullPacket.length > 0) {
-            // Skip OpusHead and OpusTags header packets
             if (this.headerCount < 2) {
               const headStr = fullPacket.subarray(0, 8).toString('ascii');
               if (headStr === 'OpusHead' || headStr === 'OpusTags') {
@@ -164,6 +295,37 @@ class VoiceClientManager extends EventEmitter {
     return this.sessions.get(botId);
   }
 
+  public getConnectedClids(): Set<string> {
+    const set = new Set<string>();
+    for (const s of this.sessions.values()) {
+      if (s.connected && s.clid) set.add(String(s.clid));
+    }
+    return set;
+  }
+
+  public async getChannelListenersCount(botId: string, channelId: string): Promise<number | null> {
+    const session = this.sessions.get(botId);
+    if (!session || !session.connected || !channelId) return null;
+    try {
+      const clRes: any = await listClients(session.client);
+      const cls: any[] = Array.isArray(clRes) ? clRes : clRes?.clients || [];
+      const botClids = this.getConnectedClids();
+      const targetCid = String(channelId);
+
+      return cls.filter((c) => {
+        const cid = String(c.cid ?? c.channelId ?? c.ctid ?? '');
+        const clid = String(c.clid ?? c.clientId ?? '');
+        const ctype = c.client_type !== undefined ? String(c.client_type) : c.type !== undefined ? String(c.type) : '0';
+        if (cid !== targetCid) return false;
+        if (clid && (clid === String(session.clid) || botClids.has(clid))) return false;
+        if (ctype !== '0') return false;
+        return true;
+      }).length;
+    } catch {
+      return null;
+    }
+  }
+
   public async connectBotClient(opts: {
     botId: string;
     nickname: string;
@@ -176,6 +338,7 @@ class VoiceClientManager extends EventEmitter {
     onLog?: (msg: string) => void;
     onDisconnected?: (reason: string) => void;
     onTextMessage?: (msg: { invokerId: string; invokerName: string; message: string }) => void;
+    onChannelActivity?: () => void;
   }): Promise<{ clid: string; identityString: string }> {
     await this.disconnectBotClient(opts.botId).catch(() => {});
 
@@ -194,13 +357,38 @@ class VoiceClientManager extends EventEmitter {
     }
 
     const secLevel = Math.max(8, Math.min(20, opts.securityLevel || 8));
-    let identity;
-    try {
-      identity = deserializeIdentity(opts.identityString, secLevel);
-    } catch {
-      identity = generateIdentity(secLevel);
+
+    // 1. Check dedicated bot_identities table first, then fallback to opts.identityString
+    const savedRow = db
+      .prepare('SELECT identity_string, uid FROM bot_identities WHERE bot_id = ?')
+      .get(opts.botId) as { identity_string: string; uid: string } | undefined;
+
+    const candidateRaw =
+      (savedRow?.identity_string && savedRow.identity_string !== '[object Object]' ? savedRow.identity_string : '') ||
+      (opts.identityString && opts.identityString !== '[object Object]' ? opts.identityString : '');
+
+    let identity = deserializeIdentity(candidateRaw, secLevel, opts.onLog);
+    let exportedIdentity = candidateRaw;
+
+    if (identity) {
+      const uid = extractUid(identity) || savedRow?.uid || '';
+      opts.onLog?.(`Loaded persistent identity${uid ? ` (uid=${uid})` : ''}`);
+      // Ensure bot_identities table is synced if it came from opts.identityString
+      if (!savedRow || savedRow.identity_string === '[object Object]') {
+        exportedIdentity = serializeIdentity(identity);
+        db.prepare(
+          'INSERT OR REPLACE INTO bot_identities (bot_id, identity_string, uid, security_level) VALUES (?, ?, ?, ?)'
+        ).run(opts.botId, exportedIdentity, uid, secLevel);
+      }
+    } else {
+      identity = await Promise.resolve(generateIdentity(secLevel));
+      exportedIdentity = serializeIdentity(identity);
+      const uid = extractUid(identity);
+      db.prepare(
+        'INSERT OR REPLACE INTO bot_identities (bot_id, identity_string, uid, security_level) VALUES (?, ?, ?, ?)'
+      ).run(opts.botId, exportedIdentity, uid, secLevel);
+      opts.onLog?.(`Generated & saved new unique identity${uid ? ` (uid=${uid})` : ''}`);
     }
-    const exportedIdentity = serializeIdentity(identity);
 
     const nick = (opts.nickname || 'Jacob Bot').slice(0, 30);
     opts.onLog?.(`Connecting UDP client "${nick}" -> ${address} (level ${secLevel})...`);
@@ -226,13 +414,15 @@ class VoiceClientManager extends EventEmitter {
       quality: 'high',
     };
 
-    (client as any).on('connected', (info: any) => {
+    const cAny = client as any;
+
+    cAny.on('connected', (info: any) => {
       if (info?.selfId || info?.clid) {
         session.clid = String(info.selfId || info.clid);
       }
     });
 
-    (client as any).on('error', (err: Error) => {
+    cAny.on('error', (err: Error) => {
       opts.onLog?.(`Client socket error: ${err?.message || err}`);
     });
 
@@ -253,12 +443,19 @@ class VoiceClientManager extends EventEmitter {
       }
     });
 
+    const triggerActivity = () => {
+      if (opts.onChannelActivity) {
+        setTimeout(() => opts.onChannelActivity?.(), 250);
+      }
+    };
+    cAny.on('clientEnter', triggerActivity);
+    cAny.on('clientLeave', triggerActivity);
+    cAny.on('clientMoved', triggerActivity);
+
     await client.connect();
     await client.waitConnected(AbortSignal.timeout(15_000));
     session.connected = true;
 
-    // Resolve own clid from client instance (selfId / clid / clientId) or clientlist
-    const cAny = client as any;
     if (cAny.selfId || cAny.clid || cAny.clientId || cAny.myClid) {
       session.clid = String(cAny.selfId || cAny.clid || cAny.clientId || cAny.myClid);
     } else {
@@ -270,11 +467,10 @@ class VoiceClientManager extends EventEmitter {
           session.clid = String(self.clid || self.clientId);
         }
       } catch {
-        // Ignore if listClients isn't permitted
+        // Ignore
       }
     }
 
-    // Move to target channelId after handshake
     if (opts.channelId && session.clid) {
       try {
         await clientMove(
@@ -398,7 +594,6 @@ class VoiceClientManager extends EventEmitter {
     const demuxer = new OggOpusDemuxer();
     proc.stdout?.on('data', (chunk: Buffer) => {
       demuxer.push(chunk, (packet) => {
-        // Keep queue bounded (~4 seconds max buffer = 200 frames)
         if (session.frameQueue.length < 250) {
           session.frameQueue.push(packet);
         }
@@ -410,7 +605,6 @@ class VoiceClientManager extends EventEmitter {
         session.ffmpegProc = null;
       }
       if (!session.manualStop && code === 0) {
-        // Wait for remaining queued frames to flush, then trigger onTrackEnd
         const checkDone = setInterval(() => {
           if (session.frameQueue.length === 0 || session.manualStop) {
             clearInterval(checkDone);
@@ -442,7 +636,7 @@ class VoiceClientManager extends EventEmitter {
     try {
       session.ffmpegProc?.kill('SIGSTOP');
     } catch {
-      // Ignore if not supported
+      // Ignore
     }
   }
 

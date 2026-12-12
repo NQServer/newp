@@ -86,6 +86,7 @@ router.post('/:id/stop', (req, res) => {
 
 router.delete('/:id', (req, res) => {
   botEngine.stopBot(req.params.id);
+  db.prepare('DELETE FROM bot_identities WHERE bot_id = ?').run(req.params.id);
   db.prepare('DELETE FROM bots WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
 });

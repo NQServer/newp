@@ -5,7 +5,7 @@ import { voiceClientManager } from '../teaspeak/voiceClientManager';
 import { BotRecord } from '../teaspeak/types';
 import { runClockBotTick, ClockBotConfig } from './clockBot';
 import { runCountBotTick, CountBotConfig } from './countBot';
-import { runAutoDjTick, controlMusicBot, getMusicRuntimeState, MusicBotConfig } from './musicBot';
+import { runAutoDjTick, controlMusicBot, getMusicRuntimeState, checkEmptyAndAutoPauseResume, MusicBotConfig } from './musicBot';
 import {
   handleAutomationJoin,
   handleSupportChannelEnter,
@@ -63,6 +63,11 @@ export class BotEngine extends EventEmitter {
             if (msg) this.log(b.id, 'info', `[${b.name}] ${msg}`);
           })
           .catch((err: any) => this.log(b.id, 'error', `[${b.name}] TempChannel error: ${err.message}`));
+      }
+      for (const mb of this.listBots().filter((b) => b.enabled && b.type === 'music')) {
+        checkEmptyAndAutoPauseResume(mb.id, mb.config as MusicBotConfig)
+          .then((msg) => { if (msg) this.log(mb.id, 'info', `[${mb.name}] ${msg}`); })
+          .catch(() => {});
       }
       this.emit('event', { type: 'clientmove', data });
     });
@@ -226,8 +231,27 @@ export class BotEngine extends EventEmitter {
         });
     }
 
-    const intervalSec = Math.max(5, Number(bot.config?.intervalSec || 10));
-    await this.executeTick(bot);
+    if (bot.type === 'music' && !bot.config?.shouldBeConnected) {
+      const nextCfg = { ...bot.config, shouldBeConnected: true };
+      db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(JSON.stringify(nextCfg), bot.id);
+      bot.config = nextCfg;
+    }
+
+    await this.ensureBotLoop(id, true);
+  }
+
+  public async ensureBotLoop(id: string, runImmediate = true): Promise<void> {
+    this.stopTimerOnly(id);
+    const bot = this.getBot(id);
+    if (!bot) return;
+
+    db.prepare("UPDATE bots SET enabled = 1, status = 'running', last_error = '' WHERE id = ?").run(id);
+    const defaultSec = bot.type === 'music' ? 5 : 10;
+    const intervalSec = Math.max(3, Number(bot.config?.intervalSec || defaultSec));
+
+    if (runImmediate) {
+      await this.executeTick(bot);
+    }
 
     const timer = setInterval(async () => {
       const fresh = this.getBot(id);
