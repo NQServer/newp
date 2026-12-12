@@ -349,28 +349,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                     {bot.enabled ? 'توقف' : 'شروع'}
                   </button>
 
-                  {bot.type === 'automation' && (bot.config?.flowType === 'welcome' || bot.config?.welcomeEnabled) && (
-                    <button
-                      onClick={() => toggleWelcomePhysical(bot)}
-                      disabled={busyWelcomeId === bot.id}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
-                        bot.config?.welcomeBotConnected || bot.config?.welcomeBotClientId
-                          ? 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 border-amber-500/30'
-                          : 'bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 border-cyan-500/30'
-                      }`}
-                    >
-                      {bot.config?.welcomeBotConnected || bot.config?.welcomeBotClientId ? (
-                        <Unplug className="w-3.5 h-3.5" />
-                      ) : (
-                        <Plug className="w-3.5 h-3.5" />
-                      )}
-                      {busyWelcomeId === bot.id
-                        ? 'صبر کنید...'
-                        : bot.config?.welcomeBotConnected || bot.config?.welcomeBotClientId
-                        ? 'قطع بات فیزیکی'
-                        : 'اتصال بات فیزیکی'}
-                    </button>
-                  )}
+
 
                   <button
                     onClick={() => openEditor(bot)}

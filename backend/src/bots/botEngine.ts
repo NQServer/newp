@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events';
 import { db } from '../db/database';
 import { teaSpeak } from '../teaspeak/connector';
+import { voiceClientManager } from '../teaspeak/voiceClientManager';
 import { BotRecord } from '../teaspeak/types';
 import { runClockBotTick, ClockBotConfig } from './clockBot';
 import { runCountBotTick, CountBotConfig } from './countBot';
@@ -204,6 +205,26 @@ export class BotEngine extends EventEmitter {
     db.prepare("UPDATE bots SET enabled = 1, status = 'running', last_error = '' WHERE id = ?").run(id);
     this.log(id, 'info', `Started "${bot.name}"`);
 
+    if (bot.type === 'automation' && (bot.config?.flowType === 'welcome' || bot.config?.welcomeEnabled)) {
+      voiceClientManager
+        .connectBotClient({
+          botId: bot.id,
+          nickname: bot.config?.welcomeBotNickname || bot.name || 'Jacob Welcome',
+          channelId: bot.config?.welcomeChannelId || '1',
+          identityString: bot.config?.identityString,
+          onLog: (m) => this.log(bot.id, 'info', `[${bot.name}] ${m}`),
+          onDisconnected: (r) => this.log(bot.id, 'warn', `[${bot.name}] Welcome client disconnected: ${r}`),
+        })
+        .then((res) => {
+          const nextCfg = { ...bot.config, identityString: res.identityString, welcomeBotClientId: res.clid, welcomeBotConnected: true };
+          db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(JSON.stringify(nextCfg), bot.id);
+          this.log(bot.id, 'info', `[${bot.name}] Welcome client connected (clid=${res.clid})`);
+        })
+        .catch((err: any) => {
+          this.log(bot.id, 'error', `[${bot.name}] Welcome client connect error: ${err.message}`);
+        });
+    }
+
     const intervalSec = Math.max(5, Number(bot.config?.intervalSec || 10));
     await this.executeTick(bot);
 
@@ -221,6 +242,7 @@ export class BotEngine extends EventEmitter {
 
   public stopBot(id: string): void {
     this.stopTimerOnly(id);
+    voiceClientManager.disconnectBotClient(id).catch(() => {});
     db.prepare("UPDATE bots SET enabled = 0, status = 'stopped' WHERE id = ?").run(id);
     this.log(id, 'info', `Stopped ${id}`);
     this.emit('bot_update', { id, status: 'stopped' });

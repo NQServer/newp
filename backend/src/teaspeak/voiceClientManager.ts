@@ -7,6 +7,7 @@ import {
   identityFromString,
   clientMove,
   listChannels,
+  listClients,
 } from '@honeybbq/teamspeak-client';
 import fs from 'fs';
 import path from 'path';
@@ -124,10 +125,10 @@ class VoiceClientManager extends EventEmitter {
     serverPassword?: string;
     securityLevel?: number;
     identityString?: string;
+    onLog?: (msg: string) => void;
     onDisconnected?: (reason: string) => void;
     onTextMessage?: (msg: { invokerId: string; invokerName: string; message: string }) => void;
   }): Promise<{ clid: string; identityString: string }> {
-    // Disconnect any existing session for this botId first
     await this.disconnectBotClient(opts.botId).catch(() => {});
 
     const profile = teaSpeak.getActiveProfile();
@@ -156,17 +157,11 @@ class VoiceClientManager extends EventEmitter {
         ? idAny.toString()
         : '';
 
-    let defaultChannelName: string | undefined;
-    if (opts.channelId) {
-      const sqChannels = await teaSpeak.getChannelList().catch(() => []);
-      const found = sqChannels.find((c) => String(c.cid) === String(opts.channelId));
-      if (found) defaultChannelName = found.channel_name;
-    }
-
     const nick = (opts.nickname || 'Jacob Bot').slice(0, 30);
+    opts.onLog?.(`Connecting UDP client "${nick}" -> ${address} (level ${secLevel})...`);
+
     const client = new Client(identity, address, nick, {
       serverPassword: opts.serverPassword || undefined,
-      defaultChannel: defaultChannelName,
       defaultChannelPassword: opts.channelPassword || undefined,
     });
 
@@ -185,6 +180,10 @@ class VoiceClientManager extends EventEmitter {
       currentUrl: '',
       quality: 'high',
     };
+
+    (client as any).on('error', (err: Error) => {
+      opts.onLog?.(`Client socket error: ${err?.message || err}`);
+    });
 
     client.on('disconnected', (err?: Error) => {
       session.connected = false;
@@ -207,34 +206,34 @@ class VoiceClientManager extends EventEmitter {
     await client.waitConnected(AbortSignal.timeout(15_000));
     session.connected = true;
 
-    // Resolve own clid via whoami
-    try {
-      const who: any = await client.execCommandWithResponse('whoami');
-      const row = Array.isArray(who) ? who[0] : who?.data?.[0] || who;
-      if (row?.client_id || row?.clid) {
-        session.clid = String(row.client_id || row.clid);
-      }
-    } catch {
-      // Fallback: leave clid empty if whoami differs
-    }
-
-    // Move to target channelId if specified and we have clid
-    if (opts.channelId && session.clid) {
+    // Resolve own clid from client instance or clientlist
+    const cAny = client as any;
+    if (cAny.clid || cAny.clientId || cAny.myClid) {
+      session.clid = String(cAny.clid || cAny.clientId || cAny.myClid);
+    } else {
       try {
-        await clientMove(client, Number(session.clid), BigInt(opts.channelId));
-      } catch {
-        // Ignore if already in defaultChannel
-      }
-    } else if (opts.channelId && !defaultChannelName) {
-      try {
-        const chsRes: any = await listChannels(client);
-        const chs: any[] = Array.isArray(chsRes) ? chsRes : chsRes?.channels || [];
-        const match = chs.find((c) => String(c.cid) === String(opts.channelId));
-        if (match && session.clid) {
-          await clientMove(client, Number(session.clid), BigInt(match.cid));
+        const clRes: any = await listClients(client);
+        const cls: any[] = Array.isArray(clRes) ? clRes : clRes?.clients || [];
+        const self = cls.find((c) => c.client_nickname === nick || c.nickname === nick);
+        if (self?.clid || self?.clientId) {
+          session.clid = String(self.clid || self.clientId);
         }
       } catch {
-        // Ignore
+        // Ignore if listClients isn't permitted
+      }
+    }
+
+    // Move to target channelId after handshake
+    if (opts.channelId && session.clid) {
+      try {
+        await clientMove(
+          client,
+          Number(session.clid),
+          BigInt(opts.channelId),
+          opts.channelPassword || undefined
+        );
+      } catch (mvErr: any) {
+        opts.onLog?.(`Channel move warning (#${opts.channelId}): ${mvErr?.message || mvErr}`);
       }
     }
 
