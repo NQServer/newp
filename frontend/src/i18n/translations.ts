@@ -30,6 +30,13 @@ export const translations = {
       ping: 'پینگ میانگین',
       packetLoss: 'پکت‌لاس',
     },
+    settings: {
+      title: 'تنظیمات اتصال به TeaSpeak',
+      save: 'ذخیره و اتصال مجدد',
+      testConn: 'تست اتصال',
+      panelApiKeys: 'کلیدهای API پنل (REST)',
+      generateKey: 'ساخت کلید جدید',
+    },
     common: {
       logout: 'خروج',
       refresh: 'بروزرسانی',
@@ -70,6 +77,13 @@ export const translations = {
       serverHealth: 'TeaSpeak Server Health',
       ping: 'Avg Ping',
       packetLoss: 'Packet Loss',
+    },
+    settings: {
+      title: 'TeaSpeak Connection Settings',
+      save: 'Save & Reconnect',
+      testConn: 'Test Connection',
+      panelApiKeys: 'Panel API Keys (REST)',
+      generateKey: 'Generate Key',
     },
     common: {
       logout: 'Logout',
