@@ -1,0 +1,150 @@
+import React, { useEffect, useState } from 'react';
+import { api, createWebSocket, getToken, setToken } from './lib/api';
+import { Lang, translations } from './i18n/translations';
+import { Sidebar } from './components/Sidebar';
+import { Topbar } from './components/Topbar';
+import { Login } from './pages/Login';
+import { Dashboard } from './pages/Dashboard';
+import { BotManager } from './pages/BotManager';
+import { ClockCountConfig } from './pages/ClockCountConfig';
+import { MusicStudio } from './pages/MusicStudio';
+import { ServerTree } from './pages/ServerTree';
+import { Settings } from './pages/Settings';
+
+export function App() {
+  const [authed, setAuthed] = useState(Boolean(getToken()));
+  const [lang, setLang] = useState<Lang>('fa');
+  const [activeTab, setActiveTab] = useState('dashboard');
+
+  const [connected, setConnected] = useState(false);
+  const [serverInfo, setServerInfo] = useState<any>(null);
+  const [channels, setChannels] = useState<any[]>([]);
+  const [clients, setClients] = useState<any[]>([]);
+  const [bots, setBots] = useState<any[]>([]);
+  const [logs, setLogs] = useState<any[]>([]);
+
+  useEffect(() => {
+    document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  const loadAll = async () => {
+    if (!getToken()) return;
+    try {
+      const [botsRes, logsRes, infoRes] = await Promise.all([
+        api('/bots'),
+        api('/bots/logs'),
+        api('/server/info'),
+      ]);
+      setBots(botsRes.bots || []);
+      setLogs(logsRes.logs || []);
+      setConnected(Boolean(infoRes.connected && infoRes.info));
+      setServerInfo(infoRes.info);
+
+      if (infoRes.connected && infoRes.info) {
+        const [chRes, clRes] = await Promise.all([
+          api('/server/channels').catch(() => ({ channels: [] })),
+          api('/server/clients').catch(() => ({ clients: [] })),
+        ]);
+        setChannels(chRes.channels || []);
+        setClients(clRes.clients || []);
+      }
+    } catch {
+      setAuthed(Boolean(getToken()));
+    }
+  };
+
+  useEffect(() => {
+    if (!authed) return;
+    loadAll();
+    const ws = createWebSocket((msg) => {
+      if (msg.type === 'bot_log') {
+        setLogs((prev) => [msg.data, ...prev].slice(0, 100));
+      } else if (msg.type === 'bot_update') {
+        api('/bots').then((r) => setBots(r.bots || [])).catch(() => {});
+      } else if (msg.type === 'teaspeak_status') {
+        setConnected(Boolean(msg.data?.connected));
+      }
+    });
+    const timer = setInterval(loadAll, 20000);
+    return () => {
+      ws.close();
+      clearInterval(timer);
+    };
+  }, [authed]);
+
+  const handleToggleBot = async (bot: any) => {
+    await api(`/bots/${bot.id}/${bot.enabled ? 'stop' : 'start'}`, { method: 'POST' });
+    loadAll();
+  };
+
+  if (!authed) {
+    return <Login onSuccess={() => setAuthed(true)} />;
+  }
+
+  const t = translations[lang];
+  const titles: Record<string, string> = {
+    dashboard: t.nav.dashboard,
+    bots: t.nav.bots,
+    clockCount: t.nav.clockCount,
+    music: t.nav.music,
+    server: t.nav.server,
+    settings: t.nav.settings,
+  };
+
+  return (
+    <div className="min-h-screen flex bg-[#070b14] text-slate-100">
+      <Sidebar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        lang={lang}
+        connected={connected}
+        onLogout={() => {
+          setToken(null);
+          setAuthed(false);
+        }}
+      />
+      <div className="flex-1 flex flex-col min-w-0">
+        <Topbar
+          title={titles[activeTab] || t.brand}
+          lang={lang}
+          setLang={setLang}
+          onRefresh={loadAll}
+          serverName={serverInfo?.virtualserver_name}
+        />
+        <main className="flex-1 p-6 overflow-y-auto">
+          {activeTab === 'dashboard' && (
+            <Dashboard
+              lang={lang}
+              serverInfo={serverInfo}
+              bots={bots}
+              logs={logs}
+              onToggleBot={handleToggleBot}
+            />
+          )}
+          {activeTab === 'bots' && (
+            <BotManager
+              lang={lang}
+              bots={bots}
+              channels={channels}
+              onRefresh={loadAll}
+              onToggleBot={handleToggleBot}
+            />
+          )}
+          {activeTab === 'clockCount' && (
+            <ClockCountConfig bots={bots} channels={channels} onRefresh={loadAll} />
+          )}
+          {activeTab === 'music' && (
+            <MusicStudio lang={lang} bots={bots} channels={channels} onRefresh={loadAll} />
+          )}
+          {activeTab === 'server' && (
+            <ServerTree channels={channels} clients={clients} onRefresh={loadAll} />
+          )}
+          {activeTab === 'settings' && <Settings lang={lang} onRefresh={loadAll} />}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default App;
