@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Server, Key, CheckCircle2, XCircle, Plus, Trash2, Copy } from 'lucide-react';
+import { Server, Key, CheckCircle2, XCircle, Plus, Trash2, Copy, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api';
 import { Lang, translations } from '../i18n/translations';
 
@@ -14,16 +14,20 @@ export const Settings: React.FC<SettingsProps> = ({ lang, onRefresh }) => {
     name: 'Primary TeaSpeak Server',
     mode: 'hybrid',
     host: '',
+    voicePort: 9987,
     sid: 1,
     queryPort: 10101,
     queryUser: 'serveradmin',
     queryPass: '',
+    botNickname: 'Jacob',
+    privilegeToken: '',
     webQueryUrl: '',
     apiKey: '',
     allowSelfSigned: true,
   });
 
   const [testResult, setTestResult] = useState<any>(null);
+  const [tokenMsg, setTokenMsg] = useState('');
   const [saving, setSaving] = useState(false);
   const [panelKeys, setPanelKeys] = useState<any[]>([]);
   const [newKeyName, setNewKeyName] = useState('');
@@ -58,6 +62,23 @@ export const Settings: React.FC<SettingsProps> = ({ lang, onRefresh }) => {
       body: JSON.stringify(profile),
     });
     setTestResult(res);
+  };
+
+  const handleApplyToken = async () => {
+    setTokenMsg('');
+    if (!profile.privilegeToken || String(profile.privilegeToken).includes('••••')) {
+      setTokenMsg('ابتدا توکن جدید سرور گروپ را در کادر بالا وارد کنید.');
+      return;
+    }
+    try {
+      const res = await api('/settings/use-token', {
+        method: 'POST',
+        body: JSON.stringify({ token: profile.privilegeToken }),
+      });
+      setTokenMsg(res.ok ? 'توکن با موفقیت روی سرور اعمال شد!' : `خطا: ${res.message}`);
+    } catch (err: any) {
+      setTokenMsg(`خطا: ${err.message}`);
+    }
   };
 
   const generateTeaSpeakApiKey = async () => {
@@ -96,11 +117,11 @@ export const Settings: React.FC<SettingsProps> = ({ lang, onRefresh }) => {
             {t.settings.title}
           </h3>
           <span className="text-xs px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300">
-            TeaSpeak ServerQuery + WebQuery (x-api-key)
+            Bot: {profile.botNickname || 'Jacob'}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div>
             <label className="block text-xs text-slate-400 mb-1">حالت اتصال</label>
             <select
@@ -114,12 +135,43 @@ export const Settings: React.FC<SettingsProps> = ({ lang, onRefresh }) => {
             </select>
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">آدرس هاست سرور (Host / IP)</label>
+            <label className="block text-xs text-slate-400 mb-1">آی‌پی یا دامنه سرور (بدون پورت)</label>
             <input
               type="text"
               value={profile.host}
               onChange={(e) => setProfile({ ...profile, host: e.target.value })}
-              placeholder="teaspeak-server یا IP"
+              placeholder="92.114.50.45"
+              className="glass-input w-full"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">پورت ویس سرور (مثلاً 9988)</label>
+            <input
+              type="number"
+              value={profile.voicePort ?? 9987}
+              onChange={(e) => setProfile({ ...profile, voicePort: Number(e.target.value) })}
+              className="glass-input w-full"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">نام نمایشی بات (Nickname)</label>
+            <input
+              type="text"
+              value={profile.botNickname ?? 'Jacob'}
+              onChange={(e) => setProfile({ ...profile, botNickname: e.target.value })}
+              placeholder="Jacob"
+              className="glass-input w-full"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">پورت ServerQuery (پیش‌فرض: 10101)</label>
+            <input
+              type="number"
+              value={profile.queryPort}
+              onChange={(e) => setProfile({ ...profile, queryPort: Number(e.target.value) })}
               className="glass-input w-full"
             />
           </div>
@@ -129,18 +181,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang, onRefresh }) => {
               type="number"
               value={profile.sid}
               onChange={(e) => setProfile({ ...profile, sid: Number(e.target.value) })}
-              className="glass-input w-full"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">پورت ServerQuery (پیش‌فرض TeaSpeak: 10101)</label>
-            <input
-              type="number"
-              value={profile.queryPort}
-              onChange={(e) => setProfile({ ...profile, queryPort: Number(e.target.value) })}
               className="glass-input w-full"
             />
           </div>
@@ -164,6 +204,27 @@ export const Settings: React.FC<SettingsProps> = ({ lang, onRefresh }) => {
           </div>
         </div>
 
+        {/* Privilege Key / Server Group Token */}
+        <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-2">
+          <label className="block text-xs font-medium text-amber-300 flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4" />
+            توکن سرور گروپ / Privilege Key (برای رنک دادن به بات جهت ویرایش تایم و کانال‌ها)
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={profile.privilegeToken || ''}
+              onChange={(e) => setProfile({ ...profile, privilegeToken: e.target.value })}
+              placeholder="توکن سرور گروپ یا Privilege Key را وارد کنید..."
+              className="glass-input flex-1 min-w-[220px]"
+            />
+            <button type="button" onClick={handleApplyToken} className="btn-secondary text-xs">
+              اعمال توکن (Use Token)
+            </button>
+          </div>
+          {tokenMsg && <p className="text-xs text-cyan-300">{tokenMsg}</p>}
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
           <div>
             <label className="block text-xs text-slate-400 mb-1">آدرس WebQuery (مثال: http://host:10080)</label>
@@ -171,7 +232,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang, onRefresh }) => {
               type="text"
               value={profile.webQueryUrl}
               onChange={(e) => setProfile({ ...profile, webQueryUrl: e.target.value })}
-              placeholder="http://teaspeak-server:10080"
+              placeholder="http://92.114.50.45:10080"
               className="glass-input w-full"
             />
           </div>

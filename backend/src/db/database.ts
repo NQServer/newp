@@ -14,7 +14,6 @@ export const db = new Database(config.dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-// AES-256-GCM encryption for stored API keys & query passwords
 function getCipherKey(): Buffer {
   return crypto.createHash('sha256').update(config.encryptionKey).digest();
 }
@@ -63,10 +62,13 @@ export function initDatabase() {
       name TEXT NOT NULL,
       mode TEXT NOT NULL DEFAULT 'hybrid',
       host TEXT NOT NULL DEFAULT '',
+      voice_port INTEGER NOT NULL DEFAULT 9987,
       sid INTEGER NOT NULL DEFAULT 1,
       query_port INTEGER NOT NULL DEFAULT 10101,
       query_user TEXT NOT NULL DEFAULT 'serveradmin',
       query_pass_enc TEXT NOT NULL DEFAULT '',
+      bot_nickname TEXT NOT NULL DEFAULT 'Jacob',
+      privilege_token_enc TEXT NOT NULL DEFAULT '',
       webquery_url TEXT NOT NULL DEFAULT '',
       api_key_enc TEXT NOT NULL DEFAULT '',
       allow_self_signed INTEGER NOT NULL DEFAULT 1,
@@ -77,9 +79,9 @@ export function initDatabase() {
     CREATE TABLE IF NOT EXISTS bots (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
-      type TEXT NOT NULL, -- 'clock' | 'count' | 'music' | 'automation'
+      type TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'stopped', -- 'running' | 'stopped' | 'error'
+      status TEXT NOT NULL DEFAULT 'stopped',
       config_json TEXT NOT NULL DEFAULT '{}',
       last_run DATETIME,
       last_error TEXT DEFAULT '',
@@ -102,7 +104,7 @@ export function initDatabase() {
       title TEXT NOT NULL,
       artist TEXT DEFAULT '',
       url TEXT NOT NULL,
-      source_type TEXT NOT NULL DEFAULT 'youtube', -- 'youtube' | 'radio' | 'direct' | 'soundcloud'
+      source_type TEXT NOT NULL DEFAULT 'youtube',
       duration_sec INTEGER DEFAULT 0,
       position INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
@@ -127,7 +129,19 @@ export function initDatabase() {
     );
   `);
 
-  // Seed default admin user if none exists
+  // Safe migrations for existing databases
+  const cols = db.prepare('PRAGMA table_info(server_profiles)').all() as { name: string }[];
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('voice_port')) {
+    db.exec("ALTER TABLE server_profiles ADD COLUMN voice_port INTEGER NOT NULL DEFAULT 9987");
+  }
+  if (!colNames.has('bot_nickname')) {
+    db.exec("ALTER TABLE server_profiles ADD COLUMN bot_nickname TEXT NOT NULL DEFAULT 'Jacob'");
+  }
+  if (!colNames.has('privilege_token_enc')) {
+    db.exec("ALTER TABLE server_profiles ADD COLUMN privilege_token_enc TEXT NOT NULL DEFAULT ''");
+  }
+
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
   if (userCount.count === 0) {
     const hash = bcrypt.hashSync(config.adminPassword, 10);
@@ -138,29 +152,30 @@ export function initDatabase() {
     );
   }
 
-  // Seed default server profile if none exists
   const profileCount = db.prepare('SELECT COUNT(*) as count FROM server_profiles').get() as { count: number };
   if (profileCount.count === 0) {
     db.prepare(`
       INSERT INTO server_profiles (
-        name, mode, host, sid, query_port, query_user, query_pass_enc,
-        webquery_url, api_key_enc, allow_self_signed, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        name, mode, host, voice_port, sid, query_port, query_user, query_pass_enc,
+        bot_nickname, privilege_token_enc, webquery_url, api_key_enc, allow_self_signed, is_active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
     `).run(
       'Primary TeaSpeak Server',
       config.defaultTeaSpeak.mode,
       config.defaultTeaSpeak.host,
+      9987,
       config.defaultTeaSpeak.sid,
       config.defaultTeaSpeak.queryPort,
       config.defaultTeaSpeak.queryUser,
       encryptSecret(config.defaultTeaSpeak.queryPass),
+      'Jacob',
+      '',
       config.defaultTeaSpeak.webQueryUrl,
       encryptSecret(config.defaultTeaSpeak.apiKey),
       config.defaultTeaSpeak.allowSelfSigned ? 1 : 0
     );
   }
 
-  // Seed a starter Auto-DJ playlist if none exists
   const playlistCount = db.prepare('SELECT COUNT(*) as count FROM playlists').get() as { count: number };
   if (playlistCount.count === 0) {
     const plId = 'pl_autodj_default';

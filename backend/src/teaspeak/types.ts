@@ -5,10 +5,13 @@ export interface ServerProfile {
   name: string;
   mode: ConnectionMode;
   host: string;
+  voicePort: number;
   sid: number;
   queryPort: number;
   queryUser: string;
   queryPass: string;
+  botNickname: string;
+  privilegeToken: string;
   webQueryUrl: string;
   apiKey: string;
   allowSelfSigned: boolean;
@@ -46,7 +49,7 @@ export interface TeaSpeakClient {
   cid: string;
   client_database_id: string;
   client_nickname: string;
-  client_type: string; // '0' = normal, '1' = query, '2' = TeaSpeak musicbot (or client_flag_musicbot)
+  client_type: string;
   client_servergroups?: string;
   client_idle_time?: string;
   client_platform?: string;

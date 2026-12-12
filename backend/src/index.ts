@@ -31,7 +31,6 @@ app.use('/api/bots', botsRoutes);
 app.use('/api/music', musicRoutes);
 app.use('/api/settings', settingsRoutes);
 
-// Serve built React frontend in All-in-One / Altare single-container mode
 const staticCandidates = [
   process.env.FRONTEND_DIST_PATH || '',
   path.join(process.cwd(), 'public'),
@@ -60,6 +59,9 @@ function broadcast(payload: unknown) {
   });
 }
 
+teaSpeak.on('error', (err: any) => {
+  console.warn(`[TeaSpeak] Connection error: ${err?.message || err}`);
+});
 teaSpeak.on('status', (s) => broadcast({ type: 'teaspeak_status', data: s }));
 teaSpeak.on('notify', (n) => broadcast({ type: 'teaspeak_notify', data: n }));
 botEngine.on('bot_update', (u) => broadcast({ type: 'bot_update', data: u }));

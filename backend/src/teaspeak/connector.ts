@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { db, decryptSecret } from '../db/database';
-import { TeaSpeakQueryClient, escapeTS } from './queryClient';
+import { TeaSpeakQueryClient, escapeTS, normalizeHostAndPort } from './queryClient';
 import { TeaSpeakWebQueryClient } from './webQueryClient';
 import {
   ServerProfile,
@@ -27,10 +27,13 @@ export class TeaSpeakConnector extends EventEmitter {
       name: row.name,
       mode: row.mode,
       host: row.host,
+      voicePort: row.voice_port || 9987,
       sid: row.sid,
       queryPort: row.query_port,
       queryUser: row.query_user,
       queryPass: decryptSecret(row.query_pass_enc),
+      botNickname: row.bot_nickname || 'Jacob',
+      privilegeToken: decryptSecret(row.privilege_token_enc),
       webQueryUrl: row.webquery_url,
       apiKey: decryptSecret(row.api_key_enc),
       allowSelfSigned: Boolean(row.allow_self_signed),
@@ -59,7 +62,10 @@ export class TeaSpeakConnector extends EventEmitter {
         profile.queryPort,
         profile.queryUser,
         profile.queryPass,
-        profile.sid
+        profile.sid,
+        profile.voicePort,
+        profile.botNickname,
+        profile.privilegeToken
       );
 
       this.queryClient.on('notify', (evt) => this.emit('notify', evt));
@@ -74,14 +80,18 @@ export class TeaSpeakConnector extends EventEmitter {
       });
 
       this.queryClient.on('error', (err) => {
-        this.emit('error', err);
+        if (this.listenerCount('error') > 0) {
+          this.emit('error', err);
+        }
       });
 
       try {
         await this.queryClient.connect();
         this.emit('status', { connected: true });
       } catch (err: any) {
-        this.emit('error', err);
+        if (this.listenerCount('error') > 0) {
+          this.emit('error', err);
+        }
         this.scheduleReconnect();
       }
     }
@@ -116,12 +126,10 @@ export class TeaSpeakConnector extends EventEmitter {
       serverQueryConnected: this.queryClient?.isConnected() || false,
       webQueryConfigured: this.webQueryClient?.isConfigured() || false,
       profileName: profile?.name || 'Unconfigured',
+      botNickname: profile?.botNickname || 'Jacob',
     };
   }
 
-  /**
-   * Executes a command via WebQuery (x-api-key) or TeaSpeak ServerQuery
-   */
   public async runCommand(
     cmdName: string,
     params: Record<string, string | number | boolean> = {},
@@ -160,6 +168,14 @@ export class TeaSpeakConnector extends EventEmitter {
     throw new Error('TeaSpeak ServerQuery & WebQuery are not connected');
   }
 
+  public async usePrivilegeToken(token: string): Promise<TeaSpeakQueryResponse> {
+    const res = await this.runCommand('tokenuse', { token });
+    if (!res.ok) {
+      return this.runCommand('privilegekeyuse', { token });
+    }
+    return res;
+  }
+
   public async testConnection(testProfile: Partial<ServerProfile>): Promise<{
     serverQueryOk: boolean;
     webQueryOk: boolean;
@@ -195,12 +211,16 @@ export class TeaSpeakConnector extends EventEmitter {
     }
 
     if (testProfile.host) {
+      const norm = normalizeHostAndPort(testProfile.host, testProfile.voicePort || 9987);
       const sq = new TeaSpeakQueryClient(
-        testProfile.host,
+        norm.host,
         testProfile.queryPort || 10101,
         testProfile.queryUser || 'serveradmin',
         testProfile.queryPass || '',
-        testProfile.sid || 1
+        testProfile.sid || 1,
+        testProfile.voicePort || norm.parsedVoicePort,
+        testProfile.botNickname || 'Jacob',
+        testProfile.privilegeToken || ''
       );
       try {
         await sq.connect();
@@ -227,8 +247,6 @@ export class TeaSpeakConnector extends EventEmitter {
       error: errors.length > 0 ? errors.join(' | ') : undefined,
     };
   }
-
-  // ==================== High-Level TeaSpeak Methods ====================
 
   public async getServerInfo(): Promise<TeaSpeakServerInfo | null> {
     const res = await this.runCommand('serverinfo');
@@ -285,7 +303,7 @@ export class TeaSpeakConnector extends EventEmitter {
     return res.ok;
   }
 
-  public async kickClient(clid: string | number, reasonid: 4 | 5 = 5, reasonmsg = 'Kicked by TeaManager'): Promise<boolean> {
+  public async kickClient(clid: string | number, reasonid: 4 | 5 = 5, reasonmsg = 'Kicked by Jacob Panel'): Promise<boolean> {
     const res = await this.runCommand('clientkick', { clid, reasonid, reasonmsg });
     return res.ok;
   }
@@ -294,8 +312,6 @@ export class TeaSpeakConnector extends EventEmitter {
     const res = await this.runCommand('clientpoke', { clid, msg });
     return res.ok;
   }
-
-  // ==================== TeaSpeak API Key Management ====================
 
   public async createTeaSpeakApiKey(scope: 'manage' | 'write' | 'read' = 'manage', lifetime = 0) {
     return this.runCommand('apikeyadd', { scope, lifetime }, true);
@@ -308,8 +324,6 @@ export class TeaSpeakConnector extends EventEmitter {
   public async deleteTeaSpeakApiKey(id: string | number) {
     return this.runCommand('apikeydel', { id }, true);
   }
-
-  // ==================== TeaSpeak Native MusicBot & Playlists ====================
 
   public async createMusicBot(cid?: string | number) {
     return this.runCommand('musicbotcreate', cid ? { cid } : {}, true);

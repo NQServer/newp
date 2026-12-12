@@ -44,6 +44,23 @@ export function parseQueryLine(line: string): Record<string, string>[] {
   });
 }
 
+export function normalizeHostAndPort(rawHost: string, fallbackVoicePort = 9987): {
+  host: string;
+  parsedVoicePort: number;
+} {
+  let clean = (rawHost || '').trim();
+  clean = clean.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  const colonIdx = clean.lastIndexOf(':');
+  if (colonIdx > 0 && !clean.includes(']')) {
+    const hostPart = clean.slice(0, colonIdx);
+    const portPart = parseInt(clean.slice(colonIdx + 1), 10);
+    if (!Number.isNaN(portPart) && portPart > 0) {
+      return { host: hostPart, parsedVoicePort: portPart };
+    }
+  }
+  return { host: clean, parsedVoicePort: fallbackVoicePort };
+}
+
 interface PendingCommand {
   command: string;
   resolve: (res: TeaSpeakQueryResponse) => void;
@@ -60,15 +77,23 @@ export class TeaSpeakQueryClient extends EventEmitter {
   private connected = false;
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private bannerSeen = false;
+  private cleanHost: string;
+  private effectiveVoicePort: number;
 
   constructor(
-    private host: string,
+    host: string,
     private port: number,
     private username: string,
     private password: string,
-    private sid: number
+    private sid: number,
+    voicePort = 9987,
+    private botNickname = 'Jacob',
+    private privilegeToken = ''
   ) {
     super();
+    const norm = normalizeHostAndPort(host, voicePort);
+    this.cleanHost = norm.host;
+    this.effectiveVoicePort = voicePort && voicePort !== 9987 ? voicePort : norm.parsedVoicePort;
   }
 
   public isConnected(): boolean {
@@ -79,15 +104,23 @@ export class TeaSpeakQueryClient extends EventEmitter {
     if (this.isConnected()) return;
     this.disconnect();
 
+    if (!this.cleanHost) {
+      throw new Error('TeaSpeak ServerQuery host is empty');
+    }
+
     await new Promise<void>((resolve, reject) => {
       const socket = new net.Socket();
       this.socket = socket;
       this.buffer = '';
       this.bannerSeen = false;
+      let settled = false;
 
       const connectTimeout = setTimeout(() => {
-        socket.destroy();
-        reject(new Error(`ServerQuery connection timeout (${this.host}:${this.port})`));
+        if (!settled) {
+          settled = true;
+          socket.destroy();
+          reject(new Error(`ServerQuery connection timeout (${this.cleanHost}:${this.port})`));
+        }
       }, 10000);
 
       socket.on('data', (chunk) => {
@@ -98,8 +131,12 @@ export class TeaSpeakQueryClient extends EventEmitter {
       socket.on('error', (err) => {
         clearTimeout(connectTimeout);
         this.connected = false;
-        this.emit('error', err);
-        reject(err);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else {
+          this.emit('error', err);
+        }
       });
 
       socket.on('close', () => {
@@ -113,11 +150,15 @@ export class TeaSpeakQueryClient extends EventEmitter {
         this.emit('close');
       });
 
-      socket.connect(this.port, this.host, () => {
+      socket.connect(this.port, this.cleanHost, () => {
         clearTimeout(connectTimeout);
         this.connected = true;
-        // Wait briefly for welcome banner
-        setTimeout(() => resolve(), 250);
+        setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        }, 250);
       });
     });
 
@@ -130,14 +171,30 @@ export class TeaSpeakQueryClient extends EventEmitter {
       }
     }
 
-    if (this.sid > 0) {
+    // Select virtual server by voice port first if specified, else by sid
+    let selected = false;
+    if (this.effectiveVoicePort > 0) {
+      const portRes = await this.execute(`use port=${this.effectiveVoicePort}`).catch(() => null);
+      if (portRes?.ok) selected = true;
+    }
+    if (!selected && this.sid > 0) {
       const useRes = await this.execute(`use sid=${this.sid}`);
       if (!useRes.ok) {
         throw new Error(`ServerQuery use sid=${this.sid} failed: ${useRes.message}`);
       }
     }
 
-    // Register for TeaSpeak real-time notifications (safe even if already registered)
+    // Apply bot nickname (e.g. Jacob)
+    if (this.botNickname) {
+      await this.execute(`clientupdate client_nickname=${escapeTS(this.botNickname)}`).catch(() => {});
+    }
+
+    // Apply Server Group / Privilege Key token if configured
+    if (this.privilegeToken) {
+      await this.execute(`tokenuse token=${escapeTS(this.privilegeToken)}`).catch(() => {});
+    }
+
+    // Register for TeaSpeak real-time notifications
     await this.execute('servernotifyregister event=server').catch(() => {});
     await this.execute('servernotifyregister event=channel id=0').catch(() => {});
     await this.execute('servernotifyregister event=textserver').catch(() => {});
@@ -217,13 +274,11 @@ export class TeaSpeakQueryClient extends EventEmitter {
       const line = rawLine.trim();
       if (!line) continue;
 
-      // Ignore TeaSpeak / TS3 welcome banner
       if (!this.bannerSeen && (line === 'TS3' || line.startsWith('TeaSpeak') || line.startsWith('Welcome to the'))) {
         if (line.startsWith('Welcome')) this.bannerSeen = true;
         continue;
       }
 
-      // Real-time event notifications
       if (line.startsWith('notify')) {
         const spaceIdx = line.indexOf(' ');
         const eventName = spaceIdx === -1 ? line : line.slice(0, spaceIdx);
@@ -233,7 +288,6 @@ export class TeaSpeakQueryClient extends EventEmitter {
         continue;
       }
 
-      // Command error/status terminator
       if (line.startsWith('error ')) {
         if (this.activeCmd) {
           const cmd = this.activeCmd;
