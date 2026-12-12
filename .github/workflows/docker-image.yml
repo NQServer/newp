@@ -1,5 +1,4 @@
 name: Build & Push TeaManager Docker Images
-
 on:
   push:
     branches: ["main", "master"]
