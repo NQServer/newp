@@ -280,6 +280,7 @@ export class TeaSpeakConnector extends EventEmitter {
       times: true,
       info: true,
       country: true,
+      voice: true,
     });
     return (res.data || []) as unknown as TeaSpeakClient[];
   }

@@ -55,6 +55,8 @@ export interface TeaSpeakClient {
   client_platform?: string;
   client_version?: string;
   client_country?: string;
+  client_input_muted?: string;
+  client_output_muted?: string;
 }
 
 export interface TeaSpeakQueryResponse<T = Record<string, string>> {
