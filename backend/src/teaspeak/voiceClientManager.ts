@@ -120,6 +120,7 @@ class VoiceClientManager extends EventEmitter {
   public async connectBotClient(opts: {
     botId: string;
     nickname: string;
+    serverAddress?: string;
     channelId?: string;
     channelPassword?: string;
     serverPassword?: string;
@@ -132,13 +133,18 @@ class VoiceClientManager extends EventEmitter {
     await this.disconnectBotClient(opts.botId).catch(() => {});
 
     const profile = teaSpeak.getActiveProfile();
-    if (!profile || !profile.host) {
-      throw new Error('آدرس سرور TeaSpeak در تنظیمات وارد نشده است.');
+    let address = '';
+    if (opts.serverAddress && opts.serverAddress.trim()) {
+      const norm = normalizeHostAndPort(opts.serverAddress.trim(), profile?.voicePort || 9987);
+      const port = norm.parsedVoicePort || profile?.voicePort || 9987;
+      address = `${norm.host}:${port}`;
+    } else if (profile && profile.host) {
+      const norm = normalizeHostAndPort(profile.host, profile.voicePort || 9987);
+      const voicePort = profile.voicePort || norm.parsedVoicePort || 9987;
+      address = `${norm.host}:${voicePort}`;
+    } else {
+      throw new Error('آدرس سرور و پورت ویس (مثال: 92.114.50.45:9988) وارد نشده است.');
     }
-
-    const norm = normalizeHostAndPort(profile.host, profile.voicePort || 9987);
-    const voicePort = profile.voicePort || norm.parsedVoicePort || 9987;
-    const address = `${norm.host}:${voicePort}`;
 
     const secLevel = Math.max(8, Math.min(20, opts.securityLevel || 8));
     let identity = generateIdentity(secLevel);
@@ -181,6 +187,12 @@ class VoiceClientManager extends EventEmitter {
       quality: 'high',
     };
 
+    (client as any).on('connected', (info: any) => {
+      if (info?.selfId || info?.clid) {
+        session.clid = String(info.selfId || info.clid);
+      }
+    });
+
     (client as any).on('error', (err: Error) => {
       opts.onLog?.(`Client socket error: ${err?.message || err}`);
     });
@@ -206,10 +218,10 @@ class VoiceClientManager extends EventEmitter {
     await client.waitConnected(AbortSignal.timeout(15_000));
     session.connected = true;
 
-    // Resolve own clid from client instance or clientlist
+    // Resolve own clid from client instance (selfId / clid / clientId) or clientlist
     const cAny = client as any;
-    if (cAny.clid || cAny.clientId || cAny.myClid) {
-      session.clid = String(cAny.clid || cAny.clientId || cAny.myClid);
+    if (cAny.selfId || cAny.clid || cAny.clientId || cAny.myClid) {
+      session.clid = String(cAny.selfId || cAny.clid || cAny.clientId || cAny.myClid);
     } else {
       try {
         const clRes: any = await listClients(client);

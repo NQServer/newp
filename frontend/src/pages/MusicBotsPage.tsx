@@ -44,6 +44,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
 
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newServerAddress, setNewServerAddress] = useState('');
   const [newChannelId, setNewChannelId] = useState(channels[0]?.cid || '1');
 
   const [editingBot, setEditingBot] = useState<any | null>(null);
@@ -54,14 +55,18 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
   const [quickUrls, setQuickUrls] = useState<Record<string, string>>({});
 
   const loadData = async () => {
-    const [st, pl, rd] = await Promise.all([
+    const [st, pl, rd, sp] = await Promise.all([
       api('/music/states').catch(() => ({ states: [] })),
       api('/music/playlists').catch(() => ({ playlists: [] })),
       api('/music/radios').catch(() => ({ radios: [] })),
+      api('/settings/server-profile').catch(() => ({ profile: null })),
     ]);
     setStates(st.states || []);
     setPlaylists(pl.playlists || []);
     setRadios(rd.radios || []);
+    if (sp?.profile?.host && !newServerAddress) {
+      setNewServerAddress(`${sp.profile.host}:${sp.profile.voicePort || 9987}`);
+    }
   };
 
   useEffect(() => {
@@ -77,6 +82,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
         type: 'music',
         enabled: false,
         config: {
+          serverAddress: newServerAddress.trim(),
           channelId: newChannelId || channels[0]?.cid || '1',
           nickname: newName || 'Jacob Music',
           idleNickname: newName || 'Jacob Music',
@@ -184,7 +190,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
       )}
 
       {showCreate && (
-        <form onSubmit={createMusicBot} className="glass-card rounded-2xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+        <form onSubmit={createMusicBot} className="glass-card rounded-2xl p-5 grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
           <div>
             <label className="block text-xs text-slate-400 mb-1">نام بات در سرور (Nickname)</label>
             <input
@@ -193,6 +199,18 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
               onChange={(e) => setNewName(e.target.value)}
               placeholder="مثال: Jacob Music"
               className="glass-input w-full"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">آدرس سرور و پورت ویس</label>
+            <input
+              type="text"
+              value={newServerAddress}
+              onChange={(e) => setNewServerAddress(e.target.value)}
+              placeholder="92.114.50.45:9988"
+              className="glass-input w-full font-mono text-xs"
+              dir="ltr"
               required
             />
           </div>
@@ -239,8 +257,8 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                     <h4 className="font-semibold text-white">{bot.name}</h4>
                     <p className="text-xs text-slate-400">
                       {isConnectedClient
-                        ? `متصل به چنل #${bot.config?.channelId} (کلاینت #${bot.config.teaspeakClientId || bot.config.teaspeakBotId})`
-                        : `آماده اتصال به چنل #${bot.config?.channelId || '?'}`}
+                        ? `متصل به ${bot.config?.serverAddress || 'سرور'} • چنل #${bot.config?.channelId} (کلاینت #${bot.config.teaspeakClientId || bot.config.teaspeakBotId})`
+                        : `آماده اتصال به ${bot.config?.serverAddress || 'پروفایل سرور'} • چنل #${bot.config?.channelId || '?'}`}
                     </p>
                     {bot.last_error && (
                       <p className="text-[11px] text-rose-400 mt-0.5 truncate max-w-[260px]" title={bot.last_error}>
@@ -389,6 +407,17 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div className="md:col-span-2">
+                <label className="block text-slate-400 mb-1">آدرس سرور و پورت ویس (مثال: 92.114.50.45:9988)</label>
+                <input
+                  type="text"
+                  value={editCfg.serverAddress || ''}
+                  onChange={(e) => setEditCfg({ ...editCfg, serverAddress: e.target.value })}
+                  placeholder="92.114.50.45:9988"
+                  className="glass-input w-full font-mono"
+                  dir="ltr"
+                />
+              </div>
               <div>
                 <label className="block text-slate-400 mb-1">رمز سرور (اختیاری)</label>
                 <input

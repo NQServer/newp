@@ -210,6 +210,7 @@ export class BotEngine extends EventEmitter {
         .connectBotClient({
           botId: bot.id,
           nickname: bot.config?.welcomeBotNickname || bot.name || 'Jacob Welcome',
+          serverAddress: bot.config?.welcomeServerAddress,
           channelId: bot.config?.welcomeChannelId || '1',
           identityString: bot.config?.identityString,
           onLog: (m) => this.log(bot.id, 'info', `[${bot.name}] ${m}`),

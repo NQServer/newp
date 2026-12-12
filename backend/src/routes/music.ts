@@ -43,6 +43,7 @@ router.post('/:botId/spawn', async (req, res) => {
     const connected = await voiceClientManager.connectBotClient({
       botId: bot.id,
       nickname: cfg.idleNickname || cfg.nickname || bot.name,
+      serverAddress: cfg.serverAddress,
       channelId: cfg.channelId,
       channelPassword: cfg.channelPassword,
       serverPassword: cfg.serverPassword,

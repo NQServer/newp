@@ -7,6 +7,7 @@ export interface MusicBotConfig {
   teaspeakClientId?: string;
   identityString?: string;
   shouldBeConnected?: boolean;
+  serverAddress?: string;
   channelId: string;
   channelPassword?: string;
   serverPassword?: string;
@@ -286,6 +287,7 @@ export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise
         const res = await voiceClientManager.connectBotClient({
           botId,
           nickname: cfg.idleNickname || cfg.nickname || 'Jacob Music',
+          serverAddress: cfg.serverAddress,
           channelId: cfg.channelId,
           channelPassword: cfg.channelPassword,
           serverPassword: cfg.serverPassword,

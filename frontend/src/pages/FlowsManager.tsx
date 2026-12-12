@@ -621,13 +621,23 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                   </label>
                   {editCfg.welcomeEnabled && (
                     <div className="space-y-2.5 text-xs">
-                      <input
-                        type="text"
-                        value={editCfg.welcomeBotNickname || ''}
-                        onChange={(e) => setEditCfg({ ...editCfg, welcomeBotNickname: e.target.value })}
-                        placeholder="نام بات فیزیکی ولکام در سرور (مثال: Jacob Welcome)"
-                        className="glass-input w-full"
-                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={editCfg.welcomeBotNickname || ''}
+                          onChange={(e) => setEditCfg({ ...editCfg, welcomeBotNickname: e.target.value })}
+                          placeholder="نام بات ولکام در سرور (مثال: Jacob Welcome)"
+                          className="glass-input w-full"
+                        />
+                        <input
+                          type="text"
+                          value={editCfg.welcomeServerAddress || ''}
+                          onChange={(e) => setEditCfg({ ...editCfg, welcomeServerAddress: e.target.value })}
+                          placeholder="آدرس و پورت ویس (92.114.50.45:9988)"
+                          className="glass-input w-full font-mono"
+                          dir="ltr"
+                        />
+                      </div>
                       <input
                         type="text"
                         value={editCfg.welcomeMessage || ''}
