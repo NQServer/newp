@@ -1,4 +1,5 @@
 import { teaSpeak } from '../teaspeak/connector';
+import { voiceClientManager } from '../teaspeak/voiceClientManager';
 import { controlMusicBot, playTrackOnTeaSpeak, getPlaylistTracks, MusicBotConfig } from './musicBot';
 import { db } from '../db/database';
 
@@ -93,26 +94,23 @@ export async function handleAutomationJoin(
 
   // Trigger Welcome Music if configured
   if (cfg.welcomeMusicEnabled) {
-    const physicalTarget = cfg.welcomeBotClientId || cfg.welcomeBotId;
-    if (physicalTarget) {
-      // Play directly on the physical Welcome Bot client
+    if (voiceClientManager.isConnected(botId)) {
+      // Play directly on the physical normal-client Welcome Bot
       let audioUrl = '';
-      let cmdPrefix = 'yt';
       if (cfg.welcomeAudioSource === 'radio' && cfg.welcomeRadioUrl) {
         audioUrl = cfg.welcomeRadioUrl;
-        cmdPrefix = 'radio';
       } else if (cfg.welcomeAudioSource === 'upload' && cfg.welcomeAudioUrl) {
         audioUrl = cfg.welcomeAudioUrl;
-        cmdPrefix = 'play';
       } else {
         const tracks = getPlaylistTracks(cfg.welcomePlaylistId || 'pl_autodj_default');
         if (tracks.length > 0) {
           audioUrl = tracks[0].url;
-          cmdPrefix = tracks[0].source_type === 'radio' ? 'radio' : 'yt';
         }
       }
       if (audioUrl) {
-        await teaSpeak.sendMusicBotCommand(physicalTarget, `${cmdPrefix} ${audioUrl}`, false).catch(() => {});
+        await voiceClientManager
+          .playUrl({ botId, url: audioUrl, volume: 55, quality: 'high' })
+          .catch(() => {});
         welcomeMusicState.set(botId, { playing: true, paused: false, emptySinceMs: null });
       }
     } else if (cfg.welcomeMusicBotId) {
@@ -328,10 +326,9 @@ export async function runAutomationTick(botId: string, cfg: AutomationBotConfig)
   const notes: string[] = [];
 
   // 1. Welcome physical bot empty-channel pause/resume
-  if (cfg.welcomeEnabled && cfg.welcomeMusicEnabled && cfg.welcomeBotConnected && cfg.welcomeChannelId) {
-    const physicalTarget = cfg.welcomeBotClientId || cfg.welcomeBotId;
+  if (cfg.welcomeEnabled && cfg.welcomeMusicEnabled && voiceClientManager.isConnected(botId) && cfg.welcomeChannelId) {
     const wState = welcomeMusicState.get(botId);
-    if (physicalTarget && wState) {
+    if (wState) {
       const clients = await teaSpeak.getClientList().catch(() => []);
       const listeners = clients.filter(
         (c) => String(c.cid) === String(cfg.welcomeChannelId) && c.client_type === '0'
@@ -342,14 +339,14 @@ export async function runAutomationTick(botId: string, cfg: AutomationBotConfig)
         if (wState.emptySinceMs === null) {
           wState.emptySinceMs = Date.now();
         } else if (Date.now() - wState.emptySinceMs >= pauseDelayMs) {
-          await teaSpeak.sendMusicBotCommand(physicalTarget, 'pause', false).catch(() => {});
+          voiceClientManager.pauseAudio(botId);
           wState.paused = true;
           notes.push('Paused welcome music (channel empty)');
         }
       } else if (listeners > 0) {
         wState.emptySinceMs = null;
         if (wState.paused && cfg.welcomeAutoResume !== false) {
-          await teaSpeak.sendMusicBotCommand(physicalTarget, 'play', false).catch(() => {});
+          voiceClientManager.resumeAudio(botId);
           wState.paused = false;
           notes.push('Resumed welcome music (listener joined)');
         }

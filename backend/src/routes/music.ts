@@ -5,7 +5,7 @@ import path from 'path';
 import { db, audioDir } from '../db/database';
 import { requireAuth } from '../middleware/auth';
 import { botEngine } from '../bots/botEngine';
-import { teaSpeak } from '../teaspeak/connector';
+import { voiceClientManager } from '../teaspeak/voiceClientManager';
 import {
   controlMusicBot,
   getAllMusicRuntimeStates,
@@ -38,20 +38,50 @@ router.post('/:botId/spawn', async (req, res) => {
     return res.status(404).json({ error: 'Music bot not found' });
   }
   const cfg = bot.config as MusicBotConfig;
-  botEngine.log(bot.id, 'info', `[${bot.name}] Connecting MusicBot to channel #${cfg.channelId || '1'}...`);
+  botEngine.log(bot.id, 'info', `[${bot.name}] Connecting as normal client to channel #${cfg.channelId || '1'}...`);
   try {
-    const spawned = await teaSpeak.spawnAndConfigureMusicBot({
-      channelId: cfg.channelId,
+    const connected = await voiceClientManager.connectBotClient({
+      botId: bot.id,
       nickname: cfg.idleNickname || cfg.nickname || bot.name,
-      description: cfg.description || `Jacob Panel MusicBot (${bot.name})`,
-      volume: cfg.volume ?? 50,
-      mode: cfg.mode || 'voice',
+      channelId: cfg.channelId,
+      identityString: cfg.identityString,
+      onDisconnected: (reason) => {
+        botEngine.log(bot.id, 'warn', `[${bot.name}] Client disconnected: ${reason}`);
+      },
+      onTextMessage: async (msg) => {
+        const prefix = cfg.commandPrefix || '!';
+        if (!cfg.chatCommandsEnabled || !msg.message.startsWith(prefix)) return;
+        const parts = msg.message.slice(prefix.length).trim().split(/\s+/);
+        const cmd = (parts[0] || '').toLowerCase();
+        const arg = parts.slice(1).join(' ');
+        try {
+          if ((cmd === 'play' || cmd === 'yt') && arg) {
+            await controlMusicBot(bot.id, cfg, 'play', { url: arg });
+          } else if (cmd === 'radio' && arg) {
+            await controlMusicBot(bot.id, cfg, 'radio', { url: arg });
+          } else if (cmd === 'skip' || cmd === 'next') {
+            await controlMusicBot(bot.id, cfg, 'next');
+          } else if (cmd === 'prev') {
+            await controlMusicBot(bot.id, cfg, 'prev');
+          } else if (cmd === 'pause') {
+            await controlMusicBot(bot.id, cfg, 'pause');
+          } else if (cmd === 'resume') {
+            await controlMusicBot(bot.id, cfg, 'resume');
+          } else if (cmd === 'stop') {
+            await controlMusicBot(bot.id, cfg, 'stop');
+          } else if ((cmd === 'vol' || cmd === 'volume') && arg) {
+            await controlMusicBot(bot.id, cfg, 'volume', { volume: parseInt(arg, 10) });
+          }
+        } catch (err: any) {
+          botEngine.log(bot.id, 'error', `[${bot.name}] Chat command error: ${err.message}`);
+        }
+      },
     });
 
     const nextCfg: MusicBotConfig = {
       ...cfg,
-      teaspeakBotId: spawned.botId,
-      teaspeakClientId: spawned.clid,
+      teaspeakClientId: connected.clid,
+      identityString: connected.identityString,
       shouldBeConnected: true,
     };
     db.prepare("UPDATE bots SET config_json = ?, last_error = '' WHERE id = ?").run(
@@ -61,8 +91,8 @@ router.post('/:botId/spawn', async (req, res) => {
     const st = getMusicRuntimeState(bot.id, nextCfg);
     st.connectedToServer = true;
 
-    botEngine.log(bot.id, 'info', `[${bot.name}] Connected to channel #${cfg.channelId} (botId=${spawned.botId}, clid=${spawned.clid})`);
-    res.json({ ok: true, spawned, bot: botEngine.getBot(bot.id) });
+    botEngine.log(bot.id, 'info', `[${bot.name}] Connected as normal client (clid=${connected.clid}) in channel #${cfg.channelId}`);
+    res.json({ ok: true, spawned: connected, bot: botEngine.getBot(bot.id) });
   } catch (err: any) {
     db.prepare('UPDATE bots SET last_error = ? WHERE id = ?').run(err.message, bot.id);
     botEngine.log(bot.id, 'error', `[${bot.name}] Connect failed: ${err.message}`);
@@ -78,10 +108,7 @@ router.post('/:botId/disconnect', async (req, res) => {
   const cfg = bot.config as MusicBotConfig;
   try {
     await controlMusicBot(bot.id, cfg, 'stop').catch(() => {});
-    const targetId = cfg.teaspeakBotId || cfg.teaspeakClientId;
-    if (targetId) {
-      await teaSpeak.deleteMusicBot(targetId).catch(() => {});
-    }
+    await voiceClientManager.disconnectBotClient(bot.id);
     const nextCfg: MusicBotConfig = {
       ...cfg,
       teaspeakBotId: '',
@@ -97,20 +124,10 @@ router.post('/:botId/disconnect', async (req, res) => {
     st.isPlaying = false;
     st.isPaused = false;
 
-    botEngine.log(bot.id, 'info', `[${bot.name}] Disconnected from TeaSpeak server`);
+    botEngine.log(bot.id, 'info', `[${bot.name}] Disconnected from server`);
     res.json({ ok: true, bot: botEngine.getBot(bot.id) });
   } catch (err: any) {
     botEngine.log(bot.id, 'error', `[${bot.name}] Disconnect failed: ${err.message}`);
-    res.status(502).json({ error: err.message });
-  }
-});
-
-router.post('/teaspeak-bot', async (req, res) => {
-  try {
-    const { channelId, nickname } = req.body || {};
-    const result = await teaSpeak.spawnAndConfigureMusicBot({ channelId, nickname });
-    res.json({ ok: true, data: result });
-  } catch (err: any) {
     res.status(502).json({ error: err.message });
   }
 });

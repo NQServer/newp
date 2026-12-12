@@ -4,7 +4,7 @@ import { db } from '../db/database';
 import { requireAuth } from '../middleware/auth';
 import { botEngine } from '../bots/botEngine';
 import { formatClockTemplate, ClockBotConfig } from '../bots/clockBot';
-import { teaSpeak } from '../teaspeak/connector';
+import { voiceClientManager } from '../teaspeak/voiceClientManager';
 
 const router = Router();
 router.use(requireAuth);
@@ -91,27 +91,29 @@ router.post('/:id/welcome-connect', async (req, res) => {
   const chId = cfg.welcomeChannelId || '1';
   const nick = cfg.welcomeBotNickname || bot.name || 'Jacob Welcome';
 
-  botEngine.log(bot.id, 'info', `[${bot.name}] Connecting physical Welcome Bot "${nick}" to channel #${chId}...`);
+  botEngine.log(bot.id, 'info', `[${bot.name}] Connecting physical Welcome Bot "${nick}" as normal client to #${chId}...`);
   try {
-    const spawned = await teaSpeak.spawnAndConfigureMusicBot({
-      channelId: chId,
+    const connected = await voiceClientManager.connectBotClient({
+      botId: bot.id,
       nickname: nick,
-      description: 'Jacob Panel Physical Welcome Bot',
-      volume: 50,
-      mode: 'voice',
+      channelId: chId,
+      identityString: cfg.identityString,
+      onDisconnected: (reason) => {
+        botEngine.log(bot.id, 'warn', `[${bot.name}] Welcome Bot disconnected: ${reason}`);
+      },
     });
 
     const nextCfg = {
       ...cfg,
-      welcomeBotId: spawned.botId,
-      welcomeBotClientId: spawned.clid,
+      welcomeBotClientId: connected.clid,
+      identityString: connected.identityString,
       welcomeBotConnected: true,
     };
     db.prepare("UPDATE bots SET config_json = ?, last_error = '' WHERE id = ?").run(
       JSON.stringify(nextCfg),
       bot.id
     );
-    botEngine.log(bot.id, 'info', `[${bot.name}] Physical Welcome Bot connected (clid=${spawned.clid})`);
+    botEngine.log(bot.id, 'info', `[${bot.name}] Physical Welcome Bot connected as normal client (clid=${connected.clid})`);
     res.json({ ok: true, bot: botEngine.getBot(bot.id) });
   } catch (err: any) {
     db.prepare('UPDATE bots SET last_error = ? WHERE id = ?').run(err.message, bot.id);
@@ -126,10 +128,7 @@ router.post('/:id/welcome-disconnect', async (req, res) => {
 
   const cfg = bot.config || {};
   try {
-    const targetId = cfg.welcomeBotId || cfg.welcomeBotClientId;
-    if (targetId) {
-      await teaSpeak.deleteMusicBot(targetId).catch(() => {});
-    }
+    await voiceClientManager.disconnectBotClient(bot.id);
     const nextCfg = {
       ...cfg,
       welcomeBotId: '',
