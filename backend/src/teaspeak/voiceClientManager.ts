@@ -133,10 +133,21 @@ class VoiceClientManager extends EventEmitter {
     const voicePort = profile.voicePort || norm.parsedVoicePort || 9987;
     const address = `${norm.host}:${voicePort}`;
 
-    const identity = opts.identityString
-      ? identityFromString(opts.identityString)
-      : generateIdentity(8);
-    const exportedIdentity = identity.exportString();
+    let identity = generateIdentity(8);
+    if (opts.identityString) {
+      try {
+        identity = identityFromString(opts.identityString);
+      } catch {
+        identity = generateIdentity(8);
+      }
+    }
+    const idAny = identity as any;
+    const exportedIdentity =
+      typeof idAny.exportString === 'function'
+        ? idAny.exportString()
+        : typeof idAny.toString === 'function'
+        ? idAny.toString()
+        : '';
 
     let defaultChannelName: string | undefined;
     if (opts.channelId) {
@@ -201,7 +212,7 @@ class VoiceClientManager extends EventEmitter {
     // Move to target channelId if specified and we have clid
     if (opts.channelId && session.clid) {
       try {
-        await clientMove(client, Number(session.clid), Number(opts.channelId));
+        await clientMove(client, Number(session.clid), BigInt(opts.channelId));
       } catch {
         // Ignore if already in defaultChannel
       }
@@ -211,7 +222,7 @@ class VoiceClientManager extends EventEmitter {
         const chs: any[] = Array.isArray(chsRes) ? chsRes : chsRes?.channels || [];
         const match = chs.find((c) => String(c.cid) === String(opts.channelId));
         if (match && session.clid) {
-          await clientMove(client, Number(session.clid), Number(match.cid));
+          await clientMove(client, Number(session.clid), BigInt(match.cid));
         }
       } catch {
         // Ignore
