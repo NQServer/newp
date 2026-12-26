@@ -149,7 +149,8 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
 
   const sendControl = async (action: string, payload?: any) => {
     setActionError('');
-    setBusy(true);
+    const isVol = action === 'volume';
+    if (!isVol) setBusy(true);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -163,11 +164,13 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
         setActionError(json.error || (isFa ? 'خطا در اجرای دستور.' : 'Action failed.'));
         return;
       }
-      await loadState(token);
+      if (!isVol) {
+        await loadState(token);
+      }
     } catch {
       setActionError(isFa ? 'خطا در ارتباط با سرور.' : 'Server connection error.');
     } finally {
-      setBusy(false);
+      if (!isVol) setBusy(false);
     }
   };
 
@@ -367,7 +370,7 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
             onSubmit={(e) => {
               e.preventDefault();
               if (!customUrl.trim()) return;
-              sendControl('play', { url: customUrl.trim(), title: customUrl.trim() });
+              sendControl('play', { url: customUrl.trim() });
               setCustomUrl('');
             }}
             className="flex gap-2 pt-2 border-t border-slate-800/70"

@@ -280,12 +280,14 @@ export async function handleTempChannelEnter(
   }
   if (!pmOk) {
     await new Promise((r) => setTimeout(r, 400));
-    pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, true).catch(() => false);
-    if (pmOk) via = 'sq_pm_retry';
+    pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, false).catch(() => false);
+    if (pmOk) via = 'wq_pm_retry';
   }
   if (!pmOk) {
-    await teaSpeak.pokeClient(event.clid, `Channel: ${chName} | Pass: ${password}`, true).catch(() => {});
-    via = 'poked';
+    // TeaSpeak rejects pokes longer than 100 characters
+    const pokeText = `Channel: ${chName} | Pass: ${password}`.slice(0, 100);
+    const pokeOk = await teaSpeak.pokeClient(event.clid, pokeText, true).catch(() => false);
+    via = pokeOk ? 'poked' : 'failed';
   }
 
   return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password}, delivery=${via})`;
@@ -304,6 +306,7 @@ async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Pro
   const emptyLimitMs = Math.max(1, Number(cfg.tempEmptyDeleteMinutes) || 10) * 60 * 1000;
   const now = Date.now();
   let deleted = 0;
+  const errors: string[] = [];
 
   for (const row of rows) {
     if (!chSet.has(String(row.cid))) {
@@ -312,11 +315,11 @@ async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Pro
     }
 
     const occupants = clients.filter(
-      (c) => String(c.cid) === String(row.cid) && c.client_type === '0'
+      (c) => String(c.cid) === String(row.cid) && String(c.client_type ?? '0') === '0'
     );
 
     if (occupants.length > 0) {
-      if (row.empty_since_ms !== null) {
+      if (row.empty_since_ms !== null && row.empty_since_ms !== undefined) {
         db.prepare('UPDATE temp_channels SET empty_since_ms = NULL WHERE cid = ?').run(row.cid);
       }
     } else {
@@ -329,17 +332,22 @@ async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Pro
           deleted++;
         } else {
           // Retry with force=0 in case server rejects force=1
-          const res2: any = await teaSpeak.deleteChannel(row.cid, false).catch(() => ({ ok: false }));
+          const res2: any = await teaSpeak.deleteChannel(row.cid, false).catch((e) => ({ ok: false, message: e?.message }));
           if (res2?.ok) {
             db.prepare('DELETE FROM temp_channels WHERE cid = ?').run(row.cid);
             deleted++;
+          } else {
+            errors.push(`#${row.cid}: ${res2?.message || res?.message || 'delete failed'}`);
           }
         }
       }
     }
   }
 
-  return deleted > 0 ? `Auto-deleted ${deleted} empty temp channel(s)` : null;
+  const parts: string[] = [];
+  if (deleted > 0) parts.push(`Auto-deleted ${deleted} empty temp channel(s)`);
+  if (errors.length > 0) parts.push(`Temp delete failed (${errors.join('; ')})`);
+  return parts.length > 0 ? parts.join(' | ') : null;
 }
 
 export async function runAutomationTick(botId: string, cfg: AutomationBotConfig): Promise<string> {

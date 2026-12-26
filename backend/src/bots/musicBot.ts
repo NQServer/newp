@@ -75,9 +75,29 @@ export interface MusicRuntimeState {
   pausedAtMs?: number | null;
   joinDetectedAtMs?: number | null;
   lastReconnectAttemptMs?: number;
+  lastAutoDjErrorAtMs?: number;
 }
 
 const runtimeStates = new Map<string, MusicRuntimeState>();
+const recentChatCmds = new Map<string, number>();
+
+function loadFreshMusicConfig(botId: string, fallback: MusicBotConfig): MusicBotConfig {
+  try {
+    const row = db.prepare('SELECT config_json FROM bots WHERE id = ?').get(botId) as { config_json?: string } | undefined;
+    if (row?.config_json) return JSON.parse(row.config_json) as MusicBotConfig;
+  } catch {
+    // Use fallback
+  }
+  return fallback;
+}
+
+export function stripTsBbCode(raw: string): string {
+  return String(raw || '')
+    .replace(/\[URL=[^\]]*\](.*?)\[\/URL\]/gi, '$1')
+    .replace(/\[URL\](.*?)\[\/URL\]/gi, '$1')
+    .replace(/\[\/?(?:URL|B|I|U|COLOR[^\]]*|SIZE[^\]]*)\]/gi, '')
+    .trim();
+}
 
 export function getMusicRuntimeState(botId: string, cfg: MusicBotConfig): MusicRuntimeState {
   if (!runtimeStates.has(botId)) {
@@ -113,10 +133,15 @@ export function getEffectiveAutoDjSource(cfg: MusicBotConfig): 'playlist' | 'rad
 }
 
 export function getPlaylistTracks(playlistId?: string) {
-  if (!playlistId) return [];
+  let targetId = playlistId;
+  if (!targetId) {
+    const defPl = db.prepare('SELECT id FROM playlists WHERE is_autodj_default = 1 LIMIT 1').get() as { id?: string } | undefined;
+    targetId = defPl?.id;
+  }
+  if (!targetId) return [];
   return db
     .prepare('SELECT * FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC')
-    .all(playlistId) as any[];
+    .all(targetId) as any[];
 }
 
 export function formatMusicBotNickname(
@@ -128,11 +153,12 @@ export function formatMusicBotNickname(
   if (status === 'stopped' || !trackTitle) {
     return (cfg.idleNickname || baseName).slice(0, 30);
   }
+  const cleanTitle = /^https?:\/\//i.test(trackTitle.trim()) ? 'Stream' : trackTitle.trim();
   const statusIcon = status === 'paused' ? '⏸' : '▶';
   const tpl = cfg.playingNameTemplate || '🎵 {name} | {track}';
   const formatted = tpl
     .replace(/\{name\}/g, baseName)
-    .replace(/\{track\}/g, trackTitle)
+    .replace(/\{track\}/g, cleanTitle)
     .replace(/\{status\}/g, statusIcon);
   return formatted.slice(0, 30);
 }
@@ -152,13 +178,13 @@ export async function playTrackOnTeaSpeak(
   cfg: MusicBotConfig,
   track: { id: string; title: string; artist: string; url: string; source_type: string },
   seekSec = 0
-): Promise<void> {
+): Promise<{ title: string; artist: string }> {
   const state = getMusicRuntimeState(botId, cfg);
   if (!voiceClientManager.isConnected(botId)) {
     throw new Error('موزیک‌بات به سرور متصل نیست. ابتدا دکمه «اتصال به چنل» را بزنید.');
   }
 
-  await voiceClientManager.playUrl({
+  const resolved = await voiceClientManager.playUrl({
     botId,
     url: track.url,
     volume: state.volume,
@@ -176,51 +202,73 @@ export async function playTrackOnTeaSpeak(
       loudnorm: cfg.loudnorm,
     },
     onTrackEnd: () => {
-      if (state.autoDjActive) {
-        const srcMode = getEffectiveAutoDjSource(cfg);
-        if (cfg.repeat === 'one' && state.currentTrack) {
-          playTrackOnTeaSpeak(botId, cfg, state.currentTrack).catch(() => {});
+      const freshCfg = loadFreshMusicConfig(botId, cfg);
+      const freshState = getMusicRuntimeState(botId, freshCfg);
+      const handleFail = () => {
+        freshState.isPlaying = false;
+        freshState.isPaused = false;
+        freshState.lastAutoDjErrorAtMs = Date.now();
+        syncBotNicknameOnServer(botId, freshCfg, null, 'stopped').catch(() => {});
+      };
+
+      if (freshState.autoDjActive) {
+        const srcMode = getEffectiveAutoDjSource(freshCfg);
+        if (freshCfg.repeat === 'one' && freshState.currentTrack) {
+          playTrackOnTeaSpeak(botId, freshCfg, freshState.currentTrack).catch(handleFail);
           return;
         }
-        if (srcMode === 'local' && cfg.autoDjLocalFileUrl) {
-          if (cfg.repeat !== 'none') {
-            playTrackOnTeaSpeak(botId, cfg, {
+        if (srcMode === 'local' && freshCfg.autoDjLocalFileUrl) {
+          if (freshCfg.repeat !== 'none') {
+            playTrackOnTeaSpeak(botId, freshCfg, {
               id: 'local_loop',
-              title: cfg.autoDjLocalFileName || 'Local Audio',
+              title: freshCfg.autoDjLocalFileName || 'Local Audio',
               artist: '',
-              url: cfg.autoDjLocalFileUrl,
+              url: freshCfg.autoDjLocalFileUrl,
               source_type: 'local',
-            }).catch(() => {});
+            }).catch(handleFail);
             return;
           }
-        } else if (srcMode === 'radio' && cfg.autoDjRadioUrl) {
-          controlMusicBot(botId, cfg, 'radio', { url: cfg.autoDjRadioUrl }).catch(() => {});
+        } else if (srcMode === 'radio' && freshCfg.autoDjRadioUrl) {
+          controlMusicBot(botId, freshCfg, 'radio', { url: freshCfg.autoDjRadioUrl }).catch(handleFail);
           return;
         } else if (srcMode === 'playlist') {
-          const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
+          const tracks = getPlaylistTracks(freshCfg.autoDjPlaylistId);
           if (tracks.length > 0) {
-            if (cfg.repeat === 'none' && !cfg.shuffle && state.queueIndex >= tracks.length - 1) {
-              state.isPlaying = false;
-              state.isPaused = false;
-              syncBotNicknameOnServer(botId, cfg, null, 'stopped').catch(() => {});
+            if (freshCfg.repeat === 'none' && !freshCfg.shuffle && freshState.queueIndex >= tracks.length - 1) {
+              freshState.isPlaying = false;
+              freshState.isPaused = false;
+              syncBotNicknameOnServer(botId, freshCfg, null, 'stopped').catch(() => {});
               return;
             }
-            controlMusicBot(botId, cfg, 'next').catch(() => {});
+            controlMusicBot(botId, freshCfg, 'next').catch(handleFail);
             return;
           }
         }
       }
-      state.isPlaying = false;
-      state.isPaused = false;
-      syncBotNicknameOnServer(botId, cfg, null, 'stopped').catch(() => {});
+      freshState.isPlaying = false;
+      freshState.isPaused = false;
+      syncBotNicknameOnServer(botId, freshCfg, null, 'stopped').catch(() => {});
     },
   });
 
-  state.currentTrack = track;
+  const rawTitle = (track.title || '').trim();
+  const titleIsUrlOrEmpty = !rawTitle || rawTitle === track.url || /^https?:\/\//i.test(rawTitle) || /^ytsearch\d*:/i.test(rawTitle);
+  const finalTitle = titleIsUrlOrEmpty
+    ? resolved?.title || (track.source_type === 'radio' ? 'Live Radio' : 'Audio Stream')
+    : rawTitle;
+  const finalArtist = track.artist || resolved?.artist || '';
+
+  state.currentTrack = {
+    ...track,
+    title: finalTitle,
+    artist: finalArtist,
+  };
   state.isPlaying = true;
   state.isPaused = false;
   state.emptySinceMs = null;
-  await syncBotNicknameOnServer(botId, cfg, track.title, 'playing');
+  state.lastAutoDjErrorAtMs = undefined;
+  await syncBotNicknameOnServer(botId, cfg, finalTitle, 'playing');
+  return { title: finalTitle, artist: finalArtist };
 }
 
 export async function applyLiveMusicConfig(
@@ -263,11 +311,13 @@ export async function controlMusicBot(
   switch (action) {
     case 'play': {
       if (payload?.url) {
+        const cleanUrl = stripTsBbCode(String(payload.url));
+        const rawTitle = payload.title ? String(payload.title).trim() : '';
         await playTrackOnTeaSpeak(botId, cfg, {
           id: 'custom',
-          title: payload.title || payload.url,
+          title: rawTitle && rawTitle !== cleanUrl && !/^https?:\/\//i.test(rawTitle) ? rawTitle : '',
           artist: payload.artist || '',
-          url: payload.url,
+          url: cleanUrl,
           source_type: payload.source_type || 'youtube',
         });
         break;
@@ -302,7 +352,7 @@ export async function controlMusicBot(
     }
 
     case 'radio': {
-      const radioUrl = payload?.url || cfg.autoDjRadioUrl;
+      const radioUrl = stripTsBbCode(String(payload?.url || cfg.autoDjRadioUrl || ''));
       if (radioUrl) {
         await playTrackOnTeaSpeak(botId, cfg, {
           id: 'radio',
@@ -360,9 +410,15 @@ export async function controlMusicBot(
     case 'next': {
       const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
       if (tracks.length > 0) {
-        state.queueIndex = cfg.shuffle
-          ? Math.floor(Math.random() * tracks.length)
-          : (state.queueIndex + 1) % tracks.length;
+        if (cfg.shuffle && tracks.length > 1) {
+          let nextIdx = state.queueIndex;
+          while (nextIdx === state.queueIndex) {
+            nextIdx = Math.floor(Math.random() * tracks.length);
+          }
+          state.queueIndex = nextIdx;
+        } else {
+          state.queueIndex = (state.queueIndex + 1) % tracks.length;
+        }
         await playTrackOnTeaSpeak(botId, cfg, tracks[state.queueIndex]);
       }
       break;
@@ -392,7 +448,13 @@ export async function controlMusicBot(
     }
 
     case 'autodj': {
-      state.autoDjActive = typeof payload?.enabled === 'boolean' ? payload.enabled : !state.autoDjActive;
+      const nextVal = typeof payload?.enabled === 'boolean' ? payload.enabled : !state.autoDjActive;
+      state.autoDjActive = nextVal;
+      const fresh = loadFreshMusicConfig(botId, cfg);
+      db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(
+        JSON.stringify({ ...fresh, autoDjEnabled: nextVal }),
+        botId
+      );
       break;
     }
   }
@@ -494,16 +556,38 @@ export async function handleMusicBotTextMessage(
   const row = db.prepare('SELECT id, name, config_json FROM bots WHERE id = ?').get(botId) as any;
   if (!row) return;
   const cfg = JSON.parse(row.config_json || '{}') as MusicBotConfig & { panelBaseUrl?: string };
-  const prefix = cfg.commandPrefix || '!';
+  const prefix = (cfg.commandPrefix || '!').trim() || '!';
   const text = (msg.message || '').trim();
   if (cfg.chatCommandsEnabled === false || !text.startsWith(prefix)) return;
 
+  // Ignore the bot's own messages
+  const myClid = voiceClientManager.getSession(botId)?.clid || cfg.teaspeakClientId || '';
+  if (myClid && msg.invokerId && String(msg.invokerId) === String(myClid)) return;
+
+  // Deduplicate simultaneous UDP client + ServerQuery notifications
+  const now = Date.now();
+  const dedupKey = `${botId}:${msg.invokerId}:${text}`;
+  const lastSeen = recentChatCmds.get(dedupKey) || 0;
+  if (now - lastSeen < 1500) return;
+  recentChatCmds.set(dedupKey, now);
+  if (recentChatCmds.size > 200) {
+    for (const [k, t] of recentChatCmds.entries()) {
+      if (now - t > 10000) recentChatCmds.delete(k);
+    }
+  }
+
   const parts = text.slice(prefix.length).trim().split(/\s+/);
   const cmd = (parts[0] || '').toLowerCase();
-  const arg = parts.slice(1).join(' ').trim();
+  const rawArg = parts.slice(1).join(' ').trim();
+  const arg = stripTsBbCode(rawArg);
   if (!cmd) return;
 
+  const isChannelMsg = Number(msg.targetMode ?? 2) === 2;
   const reply = async (body: string) => {
+    if (isChannelMsg) {
+      const ok = await voiceClientManager.sendChannelMessage(botId, body, cfg.channelId);
+      if (ok) return;
+    }
     if (msg.invokerId) {
       await voiceClientManager.sendPrivateMessage(botId, msg.invokerId, body);
     }
@@ -511,23 +595,29 @@ export async function handleMusicBotTextMessage(
 
   try {
     if ((cmd === 'play' || cmd === 'yt') && arg) {
-      await controlMusicBot(botId, cfg, 'play', { url: arg });
-      await reply(`▶ Playing: ${arg}`);
+      const targetUrl = /^https?:\/\//i.test(arg) || /^ytsearch\d*:/i.test(arg) || arg.startsWith('/api/music/')
+        ? arg
+        : `ytsearch1:${arg}`;
+      const st = await controlMusicBot(botId, cfg, 'play', { url: targetUrl });
+      await reply(`▶ Playing: ${st.currentTrack?.title || arg}`);
     } else if (cmd === 'play') {
-      await controlMusicBot(botId, cfg, 'play');
+      const st = await controlMusicBot(botId, cfg, 'play');
+      await reply(st.currentTrack ? `▶ Playing: ${st.currentTrack.title}` : 'ℹ️ No track found in playlist.');
     } else if (cmd === 'radio' && arg) {
       await controlMusicBot(botId, cfg, 'radio', { url: arg });
       await reply(`📻 Playing radio: ${arg}`);
     } else if (cmd === 'skip' || cmd === 'next') {
-      await controlMusicBot(botId, cfg, 'next');
+      const st = await controlMusicBot(botId, cfg, 'next');
+      await reply(st.currentTrack ? `⏭️ Skipped to: ${st.currentTrack.title}` : '⏭️ No next track.');
     } else if (cmd === 'prev') {
-      await controlMusicBot(botId, cfg, 'prev');
+      const st = await controlMusicBot(botId, cfg, 'prev');
+      await reply(st.currentTrack ? `⏮️ Previous: ${st.currentTrack.title}` : '⏮️ No previous track.');
     } else if (cmd === 'pause') {
       await controlMusicBot(botId, cfg, 'pause');
       await reply('⏸️ Paused.');
     } else if (cmd === 'resume') {
-      await controlMusicBot(botId, cfg, 'resume');
-      await reply('▶ Resumed.');
+      const st = await controlMusicBot(botId, cfg, 'resume');
+      await reply(st.currentTrack ? `▶ Resumed: ${st.currentTrack.title}` : '▶ Resumed.');
     } else if (cmd === 'stop') {
       await controlMusicBot(botId, cfg, 'stop');
       await reply('⏹️ Stopped.');
@@ -536,6 +626,8 @@ export async function handleMusicBotTextMessage(
       if (!Number.isNaN(vol)) {
         const st = await controlMusicBot(botId, cfg, 'volume', { volume: vol });
         await reply(`🔊 Volume: ${st.volume}%`);
+      } else {
+        await reply(`Usage: ${prefix}vol <0-100>`);
       }
     } else if (cmd === 'np') {
       const st = getMusicRuntimeState(botId, cfg);
@@ -565,14 +657,15 @@ export async function handleMusicBotTextMessage(
       const slug = (cfg.userPanelSlug || botId).trim();
       const base = (cfg.panelBaseUrl || process.env.PUBLIC_URL || '').replace(/\/$/, '');
       const url = base ? `${base}/player/${encodeURIComponent(slug)}` : `/player/${encodeURIComponent(slug)}`;
-      await reply(`🔗 ${row.name} Player Panel: ${url}`);
+      await voiceClientManager.sendPrivateMessage(botId, msg.invokerId, `🔗 ${row.name} Player Panel: ${url}`);
     } else if (cmd === 'help' || cmd === 'commands') {
       await reply(
-        `📋 Commands: ${prefix}play <url>, ${prefix}radio <url>, ${prefix}pause, ${prefix}resume, ${prefix}stop, ${prefix}skip, ${prefix}prev, ${prefix}vol <0-100>, ${prefix}np, ${prefix}autodj, ${prefix}eq <preset>, ${prefix}link`
+        `📋 Commands: ${prefix}play <url/name>, ${prefix}radio <url>, ${prefix}pause, ${prefix}resume, ${prefix}stop, ${prefix}skip, ${prefix}prev, ${prefix}vol <0-100>, ${prefix}np, ${prefix}autodj, ${prefix}eq <preset>, ${prefix}link`
       );
     }
   } catch (err: any) {
     logFn?.('error', `[${row.name}] Chat command error (${prefix}${cmd}): ${err.message}`);
+    await reply(`❌ Error: ${String(err.message || err).slice(0, 180)}`).catch(() => {});
   }
 }
 
@@ -609,22 +702,26 @@ export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise
   const connected = voiceClientManager.isConnected(botId);
   state.connectedToServer = connected;
 
-  // Auto-Reconnect watchdog if bot should be connected
+  // Auto-Reconnect watchdog if bot should be connected (never overlap an in-flight connect)
   if (!connected && cfg.shouldBeConnected && cfg.autoReconnect !== false) {
-    const delayMs = Math.max(5, cfg.reconnectDelaySec ?? 10) * 1000;
+    if (voiceClientManager.isConnecting(botId)) {
+      return 'Reconnecting...';
+    }
+    const delayMs = Math.max(15, cfg.reconnectDelaySec ?? 15) * 1000;
     const now = Date.now();
     if (!state.lastReconnectAttemptMs || now - state.lastReconnectAttemptMs >= delayMs) {
       state.lastReconnectAttemptMs = now;
       try {
         const res = await connectMusicBotClient(botId, cfg);
+        const freshCfg = loadFreshMusicConfig(botId, cfg);
         const nextCfg: MusicBotConfig = {
-          ...cfg,
+          ...freshCfg,
           teaspeakClientId: res.clid,
           identityString: res.identityString,
         };
         db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(JSON.stringify(nextCfg), botId);
         state.connectedToServer = true;
-        return `Auto-reconnected normal client to channel #${cfg.channelId}`;
+        return `Auto-reconnected normal client to channel #${freshCfg.channelId}`;
       } catch (err: any) {
         return `Reconnect failed: ${err.message}`;
       }
@@ -635,27 +732,40 @@ export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise
     return 'Disconnected';
   }
 
+  // Keep runtime autoDjActive in sync with DB config
+  state.autoDjActive = Boolean(cfg.autoDjEnabled);
+
   // Empty channel auto-pause & exact-spot auto-resume
   if (cfg.autoPauseWhenEmpty && cfg.channelId) {
     const activityMsg = await checkEmptyAndAutoPauseResume(botId, cfg);
     if (activityMsg) return activityMsg;
   }
 
-  // Auto-DJ: start playing if active & idle
+  // Auto-DJ: start playing if active & idle (with cooldown after errors)
   if (state.autoDjActive && !state.isPlaying && !state.isPaused) {
+    if (state.lastAutoDjErrorAtMs && Date.now() - state.lastAutoDjErrorAtMs < 15000) {
+      return 'Auto-DJ cooling down after error';
+    }
     const srcMode = getEffectiveAutoDjSource(cfg);
-    if (srcMode === 'local' && cfg.autoDjLocalFileUrl) {
-      await controlMusicBot(botId, cfg, 'play');
-      return `Auto-DJ playing local file: ${cfg.autoDjLocalFileName || 'Local Audio'}`;
-    } else if (srcMode === 'radio' && cfg.autoDjRadioUrl) {
-      await controlMusicBot(botId, cfg, 'radio', { url: cfg.autoDjRadioUrl });
-      return `Auto-DJ playing radio`;
-    } else if (srcMode === 'playlist') {
-      const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
-      if (tracks.length > 0) {
+    try {
+      if (srcMode === 'local' && cfg.autoDjLocalFileUrl) {
         await controlMusicBot(botId, cfg, 'play');
-        return `Auto-DJ playing: ${state.currentTrack?.title || 'track'}`;
+        return `Auto-DJ playing local file: ${cfg.autoDjLocalFileName || 'Local Audio'}`;
+      } else if (srcMode === 'radio' && cfg.autoDjRadioUrl) {
+        await controlMusicBot(botId, cfg, 'radio', { url: cfg.autoDjRadioUrl });
+        return `Auto-DJ playing radio`;
+      } else if (srcMode === 'playlist') {
+        const tracks = getPlaylistTracks(cfg.autoDjPlaylistId);
+        if (tracks.length > 0) {
+          await controlMusicBot(botId, cfg, 'play');
+          return `Auto-DJ playing: ${state.currentTrack?.title || 'track'}`;
+        }
       }
+    } catch (err: any) {
+      state.isPlaying = false;
+      state.isPaused = false;
+      state.lastAutoDjErrorAtMs = Date.now();
+      return `Auto-DJ error: ${err.message}`;
     }
   }
 

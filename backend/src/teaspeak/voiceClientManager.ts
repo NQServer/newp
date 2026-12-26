@@ -328,6 +328,8 @@ export interface VoiceBotSession {
   encoderProc: ChildProcess | null;
   frameQueue: Buffer[];
   senderTimer: NodeJS.Timeout | null;
+  endCheckTimer: NodeJS.Timeout | null;
+  trackToken: number;
   pacerActive: boolean;
   paused: boolean;
   manualStop: boolean;
@@ -341,10 +343,16 @@ export interface VoiceBotSession {
 
 class VoiceClientManager extends EventEmitter {
   private sessions = new Map<string, VoiceBotSession>();
+  private connectingPromises = new Map<string, Promise<{ clid: string; identityString: string }>>();
+  private pendingClients = new Map<string, Client>();
 
   public isConnected(botId: string): boolean {
     const s = this.sessions.get(botId);
     return Boolean(s && s.connected);
+  }
+
+  public isConnecting(botId: string): boolean {
+    return this.connectingPromises.has(botId);
   }
 
   public getSession(botId: string): VoiceBotSession | undefined {
@@ -396,171 +404,211 @@ class VoiceClientManager extends EventEmitter {
     onTextMessage?: (msg: { invokerId: string; invokerName: string; message: string; targetMode?: number }) => void;
     onChannelActivity?: () => void;
   }): Promise<{ clid: string; identityString: string }> {
-    await this.disconnectBotClient(opts.botId).catch(() => {});
-
-    const profile = teaSpeak.getActiveProfile();
-    let address = '';
-    if (opts.serverAddress && opts.serverAddress.trim()) {
-      const norm = normalizeHostAndPort(opts.serverAddress.trim(), profile?.voicePort || 9987);
-      const port = norm.parsedVoicePort || profile?.voicePort || 9987;
-      address = `${norm.host}:${port}`;
-    } else if (profile && profile.host) {
-      const norm = normalizeHostAndPort(profile.host, profile.voicePort || 9987);
-      const voicePort = profile.voicePort || norm.parsedVoicePort || 9987;
-      address = `${norm.host}:${voicePort}`;
-    } else {
-      throw new Error('آدرس سرور و پورت ویس (مثال: 92.114.50.45:9988) وارد نشده است.');
+    const existingConnect = this.connectingPromises.get(opts.botId);
+    if (existingConnect) {
+      opts.onLog?.('Connection already in progress, reusing pending attempt...');
+      return existingConnect;
     }
 
-    const secLevel = Math.max(8, Math.min(20, opts.securityLevel || 8));
+    const connectTask = (async () => {
+      await this.disconnectBotClient(opts.botId).catch(() => {});
 
-    // 1. Check dedicated bot_identities table first, then fallback to opts.identityString
-    const savedRow = db
-      .prepare('SELECT identity_string, uid FROM bot_identities WHERE bot_id = ?')
-      .get(opts.botId) as { identity_string: string; uid: string } | undefined;
+      const profile = teaSpeak.getActiveProfile();
+      let address = '';
+      if (opts.serverAddress && opts.serverAddress.trim()) {
+        const norm = normalizeHostAndPort(opts.serverAddress.trim(), profile?.voicePort || 9987);
+        const port = norm.parsedVoicePort || profile?.voicePort || 9987;
+        address = `${norm.host}:${port}`;
+      } else if (profile && profile.host) {
+        const norm = normalizeHostAndPort(profile.host, profile.voicePort || 9987);
+        const voicePort = profile.voicePort || norm.parsedVoicePort || 9987;
+        address = `${norm.host}:${voicePort}`;
+      } else {
+        throw new Error('آدرس سرور و پورت ویس (مثال: 92.114.50.45:9988) وارد نشده است.');
+      }
 
-    const candidateRaw =
-      (savedRow?.identity_string && savedRow.identity_string !== '[object Object]' ? savedRow.identity_string : '') ||
-      (opts.identityString && opts.identityString !== '[object Object]' ? opts.identityString : '');
+      const secLevel = Math.max(8, Math.min(20, opts.securityLevel || 8));
 
-    let identity = await deserializeIdentity(candidateRaw, secLevel, opts.onLog);
-    let exportedIdentity = candidateRaw;
+      // 1. Check dedicated bot_identities table first, then fallback to opts.identityString
+      const savedRow = db
+        .prepare('SELECT identity_string, uid FROM bot_identities WHERE bot_id = ?')
+        .get(opts.botId) as { identity_string: string; uid: string } | undefined;
 
-    if (identity) {
-      const uid = extractUid(identity) || savedRow?.uid || '';
-      const method = candidateRaw.startsWith('JSON2:') ? 'JSON2' : 'exportString';
-      opts.onLog?.(`Loaded persistent identity [${method}]${uid ? ` (uid=${uid})` : ''}`);
-      // Ensure bot_identities table is synced if it came from opts.identityString
-      if (!savedRow || savedRow.identity_string === '[object Object]') {
+      const candidateRaw =
+        (savedRow?.identity_string && savedRow.identity_string !== '[object Object]' ? savedRow.identity_string : '') ||
+        (opts.identityString && opts.identityString !== '[object Object]' ? opts.identityString : '');
+
+      let identity = await deserializeIdentity(candidateRaw, secLevel, opts.onLog);
+      let exportedIdentity = candidateRaw;
+
+      if (identity) {
+        const uid = extractUid(identity) || savedRow?.uid || '';
+        const method = candidateRaw.startsWith('JSON2:') ? 'JSON2' : 'exportString';
+        opts.onLog?.(`Loaded persistent identity [${method}]${uid ? ` (uid=${uid})` : ''}`);
+        // Ensure bot_identities table is synced if it came from opts.identityString
+        if (!savedRow || savedRow.identity_string === '[object Object]') {
+          exportedIdentity = await serializeIdentity(identity);
+          db.prepare(
+            'INSERT OR REPLACE INTO bot_identities (bot_id, identity_string, uid, security_level) VALUES (?, ?, ?, ?)'
+          ).run(opts.botId, exportedIdentity, uid, secLevel);
+        }
+      } else {
+        identity = await Promise.resolve(generateIdentity(secLevel));
         exportedIdentity = await serializeIdentity(identity);
+        const uid = extractUid(identity);
         db.prepare(
           'INSERT OR REPLACE INTO bot_identities (bot_id, identity_string, uid, security_level) VALUES (?, ?, ?, ?)'
         ).run(opts.botId, exportedIdentity, uid, secLevel);
+        const method = exportedIdentity.startsWith('JSON2:') ? 'JSON2' : 'exportString';
+        opts.onLog?.(`Generated & saved new unique identity [${method}]${uid ? ` (uid=${uid})` : ''}`);
       }
-    } else {
-      identity = await Promise.resolve(generateIdentity(secLevel));
-      exportedIdentity = await serializeIdentity(identity);
-      const uid = extractUid(identity);
-      db.prepare(
-        'INSERT OR REPLACE INTO bot_identities (bot_id, identity_string, uid, security_level) VALUES (?, ?, ?, ?)'
-      ).run(opts.botId, exportedIdentity, uid, secLevel);
-      const method = exportedIdentity.startsWith('JSON2:') ? 'JSON2' : 'exportString';
-      opts.onLog?.(`Generated & saved new unique identity [${method}]${uid ? ` (uid=${uid})` : ''}`);
-    }
 
-    const nick = (opts.nickname || 'Jacob Bot').slice(0, 30);
-    opts.onLog?.(`Connecting UDP client "${nick}" -> ${address} (level ${secLevel})...`);
+      const nick = (opts.nickname || 'Jacob Bot').slice(0, 30);
+      opts.onLog?.(`Connecting UDP client "${nick}" -> ${address} (level ${secLevel})...`);
 
-    const client = new Client(identity, address, nick, {
-      serverPassword: opts.serverPassword || undefined,
-      defaultChannelPassword: opts.channelPassword || undefined,
-    });
+      const client = new Client(identity, address, nick, {
+        serverPassword: opts.serverPassword || undefined,
+        defaultChannelPassword: opts.channelPassword || undefined,
+      });
 
-    const session: VoiceBotSession = {
-      botId: opts.botId,
-      client,
-      clid: '',
-      identityString: exportedIdentity,
-      connected: false,
-      decoderProc: null,
-      encoderProc: null,
-      frameQueue: [],
-      senderTimer: null,
-      pacerActive: false,
-      paused: false,
-      manualStop: false,
-      volume: 50,
-      playedMs: 0,
-      prebufferFrames: 8,
-      currentUrl: '',
-      quality: 'high',
-    };
+      this.pendingClients.set(opts.botId, client);
 
-    const cAny = client as any;
+      const session: VoiceBotSession = {
+        botId: opts.botId,
+        client,
+        clid: '',
+        identityString: exportedIdentity,
+        connected: false,
+        decoderProc: null,
+        encoderProc: null,
+        frameQueue: [],
+        senderTimer: null,
+        endCheckTimer: null,
+        trackToken: 0,
+        pacerActive: false,
+        paused: false,
+        manualStop: false,
+        volume: 50,
+        playedMs: 0,
+        prebufferFrames: 8,
+        currentUrl: '',
+        quality: 'high',
+      };
 
-    cAny.on('connected', (info: any) => {
-      if (info?.selfId || info?.clid) {
-        session.clid = String(info.selfId || info.clid);
-      }
-    });
+      const cAny = client as any;
 
-    cAny.on('error', (err: Error) => {
-      opts.onLog?.(`Client socket error: ${err?.message || err}`);
-    });
-
-    client.on('disconnected', (err?: Error) => {
-      session.connected = false;
-      this.stopAudio(opts.botId);
-      this.sessions.delete(opts.botId);
-      opts.onDisconnected?.(err?.message || 'Disconnected');
-    });
-
-    let lastTmSig = '';
-    let lastTmAt = 0;
-    const dispatchTextMessage = (msg: any) => {
-      if (!opts.onTextMessage || !msg) return;
-      const invokerId = String(
-        msg.invokerId ?? msg.invokerid ?? msg.invoker?.clid ?? msg.invoker?.id ?? ''
-      );
-      if (session.clid && invokerId === String(session.clid)) return;
-      const invokerName = String(
-        msg.invokerName ?? msg.invokername ?? msg.invoker?.name ?? msg.invoker?.nickname ?? ''
-      );
-      const message = String(msg.message ?? msg.msg ?? msg.text ?? '');
-      const targetMode = Number(msg.targetMode ?? msg.targetmode ?? 2);
-      const now = Date.now();
-      const sig = `${invokerId}:${message}`;
-      if (sig === lastTmSig && now - lastTmAt < 150) return;
-      lastTmSig = sig;
-      lastTmAt = now;
-      opts.onTextMessage({ invokerId, invokerName, message, targetMode });
-    };
-    cAny.on('textMessage', dispatchTextMessage);
-    cAny.on('textmessage', dispatchTextMessage);
-
-    const triggerActivity = () => {
-      if (opts.onChannelActivity) {
-        setTimeout(() => opts.onChannelActivity?.(), 250);
-      }
-    };
-    cAny.on('clientEnter', triggerActivity);
-    cAny.on('clientLeave', triggerActivity);
-    cAny.on('clientMoved', triggerActivity);
-
-    await client.connect();
-    await client.waitConnected(AbortSignal.timeout(15_000));
-    session.connected = true;
-
-    if (cAny.selfId || cAny.clid || cAny.clientId || cAny.myClid) {
-      session.clid = String(cAny.selfId || cAny.clid || cAny.clientId || cAny.myClid);
-    } else {
-      try {
-        const clRes: any = await listClients(client);
-        const cls: any[] = Array.isArray(clRes) ? clRes : clRes?.clients || [];
-        const self = cls.find((c) => c.client_nickname === nick || c.nickname === nick);
-        if (self?.clid || self?.clientId) {
-          session.clid = String(self.clid || self.clientId);
+      cAny.on('connected', (info: any) => {
+        if (info?.selfId || info?.clid) {
+          session.clid = String(info.selfId || info.clid);
         }
-      } catch {
-        // Ignore
-      }
-    }
+      });
 
-    if (opts.channelId && session.clid) {
-      try {
-        await clientMove(
-          client,
-          Number(session.clid),
-          BigInt(opts.channelId),
-          opts.channelPassword || undefined
+      cAny.on('error', (err: Error) => {
+        opts.onLog?.(`Client socket error: ${err?.message || err}`);
+      });
+
+      client.on('disconnected', (err?: Error) => {
+        session.connected = false;
+        // Ignore stale disconnect events from replaced clients
+        if (this.sessions.get(opts.botId) !== session) {
+          return;
+        }
+        this.stopAudio(opts.botId);
+        this.sessions.delete(opts.botId);
+        opts.onDisconnected?.(err?.message || 'Disconnected');
+      });
+
+      let lastTmSig = '';
+      let lastTmAt = 0;
+      const dispatchTextMessage = (msg: any) => {
+        if (!opts.onTextMessage || !msg) return;
+        const invokerId = String(
+          msg.invokerId ?? msg.invokerid ?? msg.invoker?.clid ?? msg.invoker?.id ?? ''
         );
-      } catch (mvErr: any) {
-        opts.onLog?.(`Channel move warning (#${opts.channelId}): ${mvErr?.message || mvErr}`);
+        if (session.clid && invokerId === String(session.clid)) return;
+        const invokerName = String(
+          msg.invokerName ?? msg.invokername ?? msg.invoker?.name ?? msg.invoker?.nickname ?? ''
+        );
+        const message = String(msg.message ?? msg.msg ?? msg.text ?? '');
+        const targetMode = Number(msg.targetMode ?? msg.targetmode ?? 2);
+        const now = Date.now();
+        const sig = `${invokerId}:${message}`;
+        if (sig === lastTmSig && now - lastTmAt < 150) return;
+        lastTmSig = sig;
+        lastTmAt = now;
+        opts.onTextMessage({ invokerId, invokerName, message, targetMode });
+      };
+      cAny.on('textMessage', dispatchTextMessage);
+      cAny.on('textmessage', dispatchTextMessage);
+
+      const triggerActivity = () => {
+        if (opts.onChannelActivity) {
+          setTimeout(() => opts.onChannelActivity?.(), 250);
+        }
+      };
+      cAny.on('clientEnter', triggerActivity);
+      cAny.on('clientLeave', triggerActivity);
+      cAny.on('clientMoved', triggerActivity);
+
+      try {
+        await client.connect();
+        await client.waitConnected(AbortSignal.timeout(15_000));
+        // If disconnected/replaced while waiting to connect, tear this client down
+        if (this.pendingClients.get(opts.botId) !== client) {
+          await client.disconnect().catch(() => {});
+          throw new Error('Connection cancelled');
+        }
+        session.connected = true;
+
+        if (cAny.selfId || cAny.clid || cAny.clientId || cAny.myClid) {
+          session.clid = String(cAny.selfId || cAny.clid || cAny.clientId || cAny.myClid);
+        } else {
+          try {
+            const clRes: any = await listClients(client);
+            const cls: any[] = Array.isArray(clRes) ? clRes : clRes?.clients || [];
+            const self = cls.find((c) => c.client_nickname === nick || c.nickname === nick);
+            if (self?.clid || self?.clientId) {
+              session.clid = String(self.clid || self.clientId);
+            }
+          } catch {
+            // Ignore
+          }
+        }
+
+        if (opts.channelId && session.clid) {
+          try {
+            await clientMove(
+              client,
+              Number(session.clid),
+              BigInt(opts.channelId),
+              opts.channelPassword || undefined
+            );
+          } catch (mvErr: any) {
+            opts.onLog?.(`Channel move warning (#${opts.channelId}): ${mvErr?.message || mvErr}`);
+          }
+        }
+
+        this.sessions.set(opts.botId, session);
+        return { clid: session.clid || 'client', identityString: exportedIdentity };
+      } catch (err) {
+        session.connected = false;
+        await client.disconnect().catch(() => {});
+        throw err;
+      } finally {
+        if (this.pendingClients.get(opts.botId) === client) {
+          this.pendingClients.delete(opts.botId);
+        }
+      }
+    })();
+
+    this.connectingPromises.set(opts.botId, connectTask);
+    try {
+      return await connectTask;
+    } finally {
+      if (this.connectingPromises.get(opts.botId) === connectTask) {
+        this.connectingPromises.delete(opts.botId);
       }
     }
-
-    this.sessions.set(opts.botId, session);
-    return { clid: session.clid || 'client', identityString: exportedIdentity };
   }
 
   public async sendPrivateMessage(botId: string, targetClid: string, message: string): Promise<boolean> {
@@ -577,15 +625,25 @@ class VoiceClientManager extends EventEmitter {
     return teaSpeak.sendTextMessage(1, targetClid, message, true).catch(() => false);
   }
 
-  public async sendChannelMessage(botId: string, message: string): Promise<boolean> {
+  public async sendChannelMessage(botId: string, message: string, channelId?: string): Promise<boolean> {
     const session = this.sessions.get(botId);
     if (session && session.connected) {
       try {
         await sendTextMessage(session.client, 2, 0n, message);
         return true;
       } catch {
-        // Ignore
+        if (channelId) {
+          try {
+            await sendTextMessage(session.client, 2, BigInt(channelId), message);
+            return true;
+          } catch {
+            // Fallback to ServerQuery
+          }
+        }
       }
+    }
+    if (channelId) {
+      return teaSpeak.sendTextMessage(2, channelId, message, true).catch(() => false);
     }
     return false;
   }
@@ -646,6 +704,11 @@ class VoiceClientManager extends EventEmitter {
   }
 
   public async disconnectBotClient(botId: string): Promise<void> {
+    const pending = this.pendingClients.get(botId);
+    if (pending) {
+      this.pendingClients.delete(botId);
+      await pending.disconnect().catch(() => {});
+    }
     const session = this.sessions.get(botId);
     if (!session) return;
     this.stopAudio(botId);
@@ -663,33 +726,102 @@ class VoiceClientManager extends EventEmitter {
       .catch(() => {});
   }
 
-  public async resolveStreamUrl(url: string, useYtDlp = true): Promise<string> {
-    const streamMatch = url.match(/\/api\/music\/stream\/([^/?#]+)/i);
+  public async resolveTrackInfo(
+    url: string,
+    useYtDlp = true
+  ): Promise<{ streamUrl: string; title?: string; artist?: string }> {
+    const cleanUrl = url.trim();
+    const streamMatch = cleanUrl.match(/\/api\/music\/stream\/([^/?#]+)/i);
     if (streamMatch) {
-      const localPath = path.join(audioDir, path.basename(decodeURIComponent(streamMatch[1])));
+      const fileName = path.basename(decodeURIComponent(streamMatch[1]));
+      const localPath = path.join(audioDir, fileName);
       if (fs.existsSync(localPath)) {
-        return localPath;
+        const audioRow = db
+          .prepare('SELECT original_name FROM audio_files WHERE filename = ?')
+          .get(fileName) as { original_name?: string } | undefined;
+        const baseTitle = (audioRow?.original_name || fileName).replace(/\.[^.]+$/, '');
+        return { streamUrl: localPath, title: baseTitle };
       }
     }
 
+    const isSearch = /^ytsearch\d*:/i.test(cleanUrl);
     const isYt =
       useYtDlp &&
-      /youtube\.com|youtu\.be|soundcloud\.com|twitch\.tv|spotify\.com/i.test(url);
-    if (!isYt) return url;
+      (isSearch || /youtube\.com|youtu\.be|soundcloud\.com|twitch\.tv|spotify\.com/i.test(cleanUrl));
+    if (!isYt) {
+      try {
+        const parsed = new URL(cleanUrl);
+        const base = path.basename(decodeURIComponent(parsed.pathname || ''));
+        const cleanTitle = base && /\.(mp3|ogg|opus|wav|flac|m4a|aac|webm)$/i.test(base)
+          ? base.replace(/\.[^.]+$/, '')
+          : undefined;
+        return { streamUrl: cleanUrl, title: cleanTitle };
+      } catch {
+        return { streamUrl: cleanUrl };
+      }
+    }
 
     const cookieFile = path.join(path.dirname(config.dbPath), 'yt-cookies.txt');
-    const ytArgs = ['-f', 'bestaudio/best', '-g', '--no-playlist'];
-    if (fs.existsSync(cookieFile)) {
-      ytArgs.push('--cookies', cookieFile);
+    const buildArgs = (withJsRuntime: boolean) => {
+      const args = [
+        '-f',
+        'bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best',
+        '--no-playlist',
+        '--no-warnings',
+        '--dump-single-json',
+      ];
+      if (withJsRuntime) {
+        args.push('--js-runtimes', 'node');
+      }
+      if (fs.existsSync(cookieFile)) {
+        args.push('--cookies', cookieFile);
+      }
+      args.push(cleanUrl);
+      return args;
+    };
+
+    const runYtDlp = async (withJsRuntime: boolean) => {
+      const { stdout } = await execFileAsync('yt-dlp', buildArgs(withJsRuntime), {
+        timeout: 30000,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      const jsonLine = stdout.trim().split('\n').filter(Boolean).pop() || '';
+      const info = JSON.parse(jsonLine);
+      const entry = Array.isArray(info?.entries) ? info.entries[0] : info;
+      const directUrl =
+        entry?.url ||
+        (Array.isArray(entry?.requested_formats) && entry.requested_formats[0]?.url) ||
+        '';
+      if (!directUrl) {
+        throw new Error('yt-dlp did not return a playable audio URL');
+      }
+      return {
+        streamUrl: String(directUrl),
+        title: entry?.title ? String(entry.title).trim() : undefined,
+        artist: entry?.uploader || entry?.artist ? String(entry.artist || entry.uploader).trim() : undefined,
+      };
+    };
+
+    try {
+      return await runYtDlp(true);
+    } catch (err: any) {
+      const stderrText = String(err?.stderr || err?.message || '');
+      // Older yt-dlp builds don't recognize --js-runtimes; retry once without it
+      if (/no such option.*js-runtimes/i.test(stderrText)) {
+        return await runYtDlp(false);
+      }
+      const shortErr = stderrText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && /ERROR:/i.test(l))
+        .pop() || stderrText.split('\n').filter(Boolean).pop() || 'yt-dlp failed';
+      throw new Error(shortErr.slice(0, 220));
     }
-    ytArgs.push(url);
-    const { stdout } = await execFileAsync('yt-dlp', ytArgs, { timeout: 25000 });
-    const resolved = stdout
-      .trim()
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean)[0];
-    return resolved || url;
+  }
+
+  public async resolveStreamUrl(url: string, useYtDlp = true): Promise<string> {
+    const info = await this.resolveTrackInfo(url, useYtDlp);
+    return info.streamUrl;
   }
 
   public setVolume(botId: string, volume: number): void {
@@ -713,15 +845,21 @@ class VoiceClientManager extends EventEmitter {
     seekSec?: number;
     prebufferFrames?: number;
     onTrackEnd?: () => void;
-  }): Promise<void> {
+  }): Promise<{ streamUrl: string; title?: string; artist?: string }> {
     const session = this.sessions.get(opts.botId);
     if (!session || !session.connected) {
       throw new Error('Bot is not connected to the server yet.');
     }
 
     this.stopAudio(opts.botId);
+    const myToken = ++session.trackToken;
 
-    const streamUrl = await this.resolveStreamUrl(opts.url, opts.useYtDlp !== false);
+    const resolved = await this.resolveTrackInfo(opts.url, opts.useYtDlp !== false);
+    // Abort if stopped or replaced while yt-dlp was resolving
+    if (session.trackToken !== myToken || !session.connected) {
+      return resolved;
+    }
+    const streamUrl = resolved.streamUrl;
     const vol = Math.max(0, Math.min(100, opts.volume ?? session.volume ?? 50));
     const quality = opts.quality || session.quality || 'high';
     const bitrateMap = { low: '64k', medium: '96k', high: '128k', studio: '192k' };
@@ -808,9 +946,13 @@ class VoiceClientManager extends EventEmitter {
     session.decoderProc = decoder;
     session.encoderProc = encoder;
 
+    // Tight jitter queue keeps volume changes audible in ~200-350ms instead of 3-4s
+    const queueHighWater = Math.max(15, session.prebufferFrames + 6);
+    const queueLowWater = Math.max(8, Math.floor(queueHighWater / 2));
+
     let pcmLeftover: Buffer | null = null;
     decoder.stdout?.on('data', (chunk: Buffer) => {
-      if (session.manualStop || session.encoderProc !== encoder || !encoder.stdin.writable) return;
+      if (session.manualStop || session.trackToken !== myToken || session.encoderProc !== encoder || !encoder.stdin.writable) return;
       const buf = pcmLeftover ? Buffer.concat([pcmLeftover, chunk]) : chunk;
       const evenLen = buf.length - (buf.length % 2);
       pcmLeftover = evenLen < buf.length ? buf.subarray(evenLen) : null;
@@ -818,7 +960,7 @@ class VoiceClientManager extends EventEmitter {
 
       const scaled = scalePcmVolume(buf.subarray(0, evenLen), session.volume);
       const ok = encoder.stdin.write(scaled);
-      if ((!ok || session.frameQueue.length >= 120) && decoder.stdout && !decoder.stdout.isPaused()) {
+      if ((!ok || session.frameQueue.length >= queueHighWater) && decoder.stdout && !decoder.stdout.isPaused()) {
         decoder.stdout.pause();
       }
     });
@@ -826,7 +968,8 @@ class VoiceClientManager extends EventEmitter {
     encoder.stdin?.on('drain', () => {
       if (
         !session.paused &&
-        session.frameQueue.length < 60 &&
+        session.trackToken === myToken &&
+        session.frameQueue.length < queueLowWater &&
         decoder.stdout &&
         decoder.stdout.isPaused()
       ) {
@@ -851,30 +994,40 @@ class VoiceClientManager extends EventEmitter {
 
     const demuxer = new OggOpusDemuxer();
     encoder.stdout?.on('data', (chunk: Buffer) => {
+      if (session.trackToken !== myToken) return;
       demuxer.push(chunk, (packet) => {
         session.frameQueue.push(packet);
       });
-      if (session.frameQueue.length >= 120 && decoder.stdout && !decoder.stdout.isPaused()) {
+      if (session.frameQueue.length >= queueHighWater && decoder.stdout && !decoder.stdout.isPaused()) {
         decoder.stdout.pause();
       }
     });
 
-    encoder.on('close', (code) => {
+    encoder.on('close', () => {
       if (session.encoderProc === encoder) {
         session.encoderProc = null;
       }
-      if (!session.manualStop && (code === 0 || session.frameQueue.length > 0)) {
-        const checkDone = setInterval(() => {
-          if (session.manualStop) {
-            clearInterval(checkDone);
-            return;
-          }
-          if (!session.paused && session.frameQueue.length === 0) {
-            clearInterval(checkDone);
-            session.onTrackEnd?.();
-          }
-        }, 100);
+      if (session.manualStop || session.trackToken !== myToken) return;
+      if (session.endCheckTimer) {
+        clearInterval(session.endCheckTimer);
+        session.endCheckTimer = null;
       }
+      session.endCheckTimer = setInterval(() => {
+        if (session.manualStop || session.trackToken !== myToken) {
+          if (session.endCheckTimer) {
+            clearInterval(session.endCheckTimer);
+            session.endCheckTimer = null;
+          }
+          return;
+        }
+        if (!session.paused && session.frameQueue.length === 0) {
+          if (session.endCheckTimer) {
+            clearInterval(session.endCheckTimer);
+            session.endCheckTimer = null;
+          }
+          session.onTrackEnd?.();
+        }
+      }, 100);
     });
 
     // High-precision monotonic 20ms pacer with configurable jitter pre-buffer
@@ -884,7 +1037,7 @@ class VoiceClientManager extends EventEmitter {
     let nextTickNs = process.hrtime.bigint() + FRAME_NS;
 
     const pump = () => {
-      if (!session.pacerActive || !session.connected || session.manualStop) return;
+      if (!session.pacerActive || !session.connected || session.manualStop || session.trackToken !== myToken) return;
 
       if (!session.paused) {
         if (!startedPlayback) {
@@ -906,7 +1059,7 @@ class VoiceClientManager extends EventEmitter {
           if (
             decoder.stdout &&
             decoder.stdout.isPaused() &&
-            session.frameQueue.length < 60
+            session.frameQueue.length < queueLowWater
           ) {
             decoder.stdout.resume();
           }
@@ -925,6 +1078,7 @@ class VoiceClientManager extends EventEmitter {
     };
 
     session.senderTimer = setTimeout(pump, 20);
+    return resolved;
   }
 
   public pauseAudio(botId: string): void {
@@ -963,9 +1117,14 @@ class VoiceClientManager extends EventEmitter {
     session.manualStop = true;
     session.paused = false;
     session.pacerActive = false;
+    session.trackToken++;
     if (session.senderTimer) {
       clearTimeout(session.senderTimer);
       session.senderTimer = null;
+    }
+    if (session.endCheckTimer) {
+      clearInterval(session.endCheckTimer);
+      session.endCheckTimer = null;
     }
     if (session.decoderProc) {
       try {

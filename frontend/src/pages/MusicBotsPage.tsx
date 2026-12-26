@@ -180,7 +180,9 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
         method: 'POST',
         body: JSON.stringify({ action, payload }),
       });
-      loadData();
+      if (action !== 'volume') {
+        loadData();
+      }
     } catch (err: any) {
       setErrorMsg(`${isFa ? 'خطا در کنترل' : 'Control error'} (${action}): ${err.message}`);
     }
@@ -487,7 +489,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                   onClick={() => {
                     const u = (quickUrls[bot.id] || '').trim();
                     if (!u) return;
-                    sendControl(bot.id, 'play', { url: u, title: u });
+                    sendControl(bot.id, 'play', { url: u });
                     setQuickUrls({ ...quickUrls, [bot.id]: '' });
                   }}
                   className="btn-primary px-3 py-1.5 text-xs"
@@ -529,7 +531,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                     type="range"
                     min={0}
                     max={bot.config?.maxVolume ?? 100}
-                    value={st.volume}
+                    value={st.volume ?? bot.config?.volume ?? 50}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       setStates((prev) => prev.map((s) => (s.botId === bot.id ? { ...s, volume: v } : s)));
@@ -537,7 +539,7 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                     }}
                     className="w-24 accent-cyan-400"
                   />
-                  <span className="text-xs text-slate-300 w-8">{st.volume}%</span>
+                  <span className="text-xs text-slate-300 w-8">{st.volume ?? bot.config?.volume ?? 50}%</span>
                 </div>
 
                 <div className="flex items-center gap-1.5">
