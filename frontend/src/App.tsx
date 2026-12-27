@@ -12,9 +12,15 @@ import { ServerTree } from './pages/ServerTree';
 import { Settings } from './pages/Settings';
 import { PublicBotPlayerPage } from './pages/PublicBotPlayerPage';
 
+export type PanelTheme = 'light' | 'dark' | 'night';
+
 export function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
   const [lang, setLang] = useState<Lang>(() => (localStorage.getItem('panel_lang') === 'fa' ? 'fa' : 'en'));
+  const [theme, setTheme] = useState<PanelTheme>(() => {
+    const saved = localStorage.getItem('panel_theme');
+    return saved === 'light' || saved === 'night' ? saved : 'dark';
+  });
   const [activeTab, setActiveTab] = useState('dashboard');
 
   const [connected, setConnected] = useState(false);
@@ -29,6 +35,11 @@ export function App() {
     document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
     document.documentElement.lang = lang;
   }, [lang]);
+
+  useEffect(() => {
+    localStorage.setItem('panel_theme', theme);
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
 
   const loadAll = async () => {
     if (!getToken()) return;
@@ -100,7 +111,7 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen flex bg-[#070b14] text-slate-100">
+    <div className="min-h-screen flex">
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -116,6 +127,8 @@ export function App() {
           title={titles[activeTab] || t.brand}
           lang={lang}
           setLang={setLang}
+          theme={theme}
+          setTheme={setTheme}
           onRefresh={loadAll}
           serverName={serverInfo?.virtualserver_name}
         />

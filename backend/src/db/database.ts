@@ -162,6 +162,17 @@ export function initDatabase() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS temp_music_bots (
+      bot_id TEXT PRIMARY KEY,
+      flow_id TEXT NOT NULL,
+      owner_cldbid TEXT DEFAULT '',
+      owner_uid TEXT DEFAULT '',
+      owner_name TEXT DEFAULT '',
+      role_sgid TEXT DEFAULT '',
+      expires_at_ms INTEGER NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS bot_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       bot_id TEXT,
@@ -181,6 +192,15 @@ export function initDatabase() {
   }
   if (!colNames.has('privilege_token_enc')) {
     db.exec("ALTER TABLE server_profiles ADD COLUMN privilege_token_enc TEXT NOT NULL DEFAULT ''");
+  }
+
+  const plCols = db.prepare('PRAGMA table_info(playlists)').all() as { name: string }[];
+  if (!plCols.some((c) => c.name === 'owner_bot_id')) {
+    db.exec("ALTER TABLE playlists ADD COLUMN owner_bot_id TEXT NOT NULL DEFAULT ''");
+  }
+  const audCols = db.prepare('PRAGMA table_info(audio_files)').all() as { name: string }[];
+  if (!audCols.some((c) => c.name === 'owner_bot_id')) {
+    db.exec("ALTER TABLE audio_files ADD COLUMN owner_bot_id TEXT NOT NULL DEFAULT ''");
   }
 
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };

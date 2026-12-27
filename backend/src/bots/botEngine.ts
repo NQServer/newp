@@ -10,6 +10,8 @@ import {
   handleAutomationJoin,
   handleSupportChannelEnter,
   handleTempChannelEnter,
+  handleTempMusicBotEnter,
+  handleTempMusicBotPrivateMessage,
   runAutomationTick,
   AutomationBotConfig,
 } from './automationBot';
@@ -38,6 +40,11 @@ export class BotEngine extends EventEmitter {
             if (msg) this.log(b.id, 'info', `[${b.name}] ${msg}`);
           })
           .catch((err: any) => this.log(b.id, 'error', `[${b.name}] TempChannel error: ${err.message}`));
+        handleTempMusicBotEnter(b.id, cfg, evt)
+          .then((msg) => {
+            if (msg) this.log(b.id, 'info', `[${b.name}] ${msg}`);
+          })
+          .catch((err: any) => this.log(b.id, 'error', `[${b.name}] TempMusicBot error: ${err.message}`));
       }
       this.emit('event', { type: 'cliententer', data });
     });
@@ -63,6 +70,11 @@ export class BotEngine extends EventEmitter {
             if (msg) this.log(b.id, 'info', `[${b.name}] ${msg}`);
           })
           .catch((err: any) => this.log(b.id, 'error', `[${b.name}] TempChannel error: ${err.message}`));
+        handleTempMusicBotEnter(b.id, cfg, data)
+          .then((msg) => {
+            if (msg) this.log(b.id, 'info', `[${b.name}] ${msg}`);
+          })
+          .catch((err: any) => this.log(b.id, 'error', `[${b.name}] TempMusicBot error: ${err.message}`));
       }
       for (const mb of this.listBots().filter((b) => b.enabled && b.type === 'music')) {
         checkEmptyAndAutoPauseResume(mb.id, mb.config as MusicBotConfig)
@@ -76,19 +88,65 @@ export class BotEngine extends EventEmitter {
       const msg = (data.msg || '').trim();
       if (!msg) return;
 
+      const targetMode = Number(data.targetmode || 2);
+      const targetId = String(data.target || '');
+      const invokerId = String(data.invokerid || '');
       const musicBots = this.listBots().filter((b) => b.enabled && b.type === 'music');
-      for (const b of musicBots) {
-        if (!voiceClientManager.isConnected(b.id)) continue;
-        await handleMusicBotTextMessage(
-          b.id,
-          {
-            invokerId: String(data.invokerid || ''),
-            invokerName: String(data.invokername || ''),
-            message: msg,
-            targetMode: Number(data.targetmode || 2),
-          },
-          (level, text) => this.log(b.id, level, text)
-        ).catch(() => {});
+
+      if (targetMode === 1) {
+        // Check temp personal music bot PM wizard first
+        const handledByWizard = await handleTempMusicBotPrivateMessage(
+          invokerId,
+          String(data.invokername || ''),
+          msg
+        ).catch(() => false);
+        if (handledByWizard) {
+          this.emit('event', { type: 'textmessage', data });
+          return;
+        }
+      }
+
+      if (targetMode === 1 && targetId) {
+        // Private message: deliver ONLY to the exact target bot
+        const targetBot = musicBots.find((b) => {
+          const clid = voiceClientManager.getSession(b.id)?.clid || b.config?.teaspeakClientId || '';
+          return clid && String(clid) === targetId;
+        });
+        if (targetBot && voiceClientManager.isConnected(targetBot.id)) {
+          await handleMusicBotTextMessage(
+            targetBot.id,
+            {
+              invokerId,
+              invokerName: String(data.invokername || ''),
+              message: msg,
+              targetMode,
+            },
+            (level, text) => this.log(targetBot.id, level, text)
+          ).catch(() => {});
+        }
+      } else if (targetMode === 2 && invokerId) {
+        // Channel message: deliver ONLY to bots sitting in the invoker's channel
+        // (UDP client also delivers channel messages directly to its own bot)
+        const invokerInfo = await teaSpeak.getClientInfo(invokerId).catch(() => null);
+        const invokerCid = String(invokerInfo?.cid || '');
+        if (invokerCid) {
+          for (const b of musicBots) {
+            if (!voiceClientManager.isConnected(b.id)) continue;
+            const botCid = String(b.config?.channelId || '');
+            if (botCid && botCid === invokerCid) {
+              await handleMusicBotTextMessage(
+                b.id,
+                {
+                  invokerId,
+                  invokerName: String(data.invokername || ''),
+                  message: msg,
+                  targetMode,
+                },
+                (level, text) => this.log(b.id, level, text)
+              ).catch(() => {});
+            }
+          }
+        }
       }
       this.emit('event', { type: 'textmessage', data });
     });

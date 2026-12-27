@@ -889,14 +889,29 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
             {settingsTab === 'general' && (
               <div className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-slate-400 mb-1">{isFa ? 'آدرس سرور و پورت ویس' : 'Server Address (Host:Port)'}</label>
+                  <div className="md:col-span-2 p-3 rounded-xl bg-slate-950/40 border border-white/10 space-y-2">
+                    <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editCfg.customConnectionEnabled)}
+                        onChange={(e) =>
+                          setEditCfg({ ...editCfg, customConnectionEnabled: e.target.checked })
+                        }
+                        className="w-4 h-4 accent-cyan-400"
+                      />
+                      <span className="font-medium">
+                        {isFa
+                          ? 'اتصال اختصاصی این بات (نادیده گرفتن تنظیمات سرور اصلی)'
+                          : 'Use custom server for this bot (ignore main server profile)'}
+                      </span>
+                    </label>
                     <input
                       type="text"
                       value={editCfg.serverAddress || ''}
+                      disabled={!editCfg.customConnectionEnabled}
                       onChange={(e) => setEditCfg({ ...editCfg, serverAddress: e.target.value })}
                       placeholder="92.114.50.45:9988"
-                      className="glass-input w-full font-mono"
+                      className="glass-input w-full font-mono disabled:opacity-50"
                       dir="ltr"
                     />
                   </div>
@@ -951,6 +966,29 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                       value={editCfg.idleNickname || editName}
                       onChange={(e) => setEditCfg({ ...editCfg, idleNickname: e.target.value })}
                       className="glass-input w-full"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-slate-400 mb-1">{isFa ? 'توضیحات / مشخصات بات' : 'Bot Description'}</label>
+                    <input
+                      type="text"
+                      value={editCfg.description || ''}
+                      onChange={(e) => setEditCfg({ ...editCfg, description: e.target.value })}
+                      placeholder={isFa ? 'مثلاً: بات موزیک گیم‌پلی' : 'e.g. Lounge Music Bot'}
+                      className="glass-input w-full"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-slate-400 mb-1">
+                      {isFa ? 'آیدی رول (Server Group) موزیک‌بات' : 'MusicBot Server Group ID'}
+                    </label>
+                    <input
+                      type="text"
+                      value={editCfg.musicBotGroupId || ''}
+                      onChange={(e) => setEditCfg({ ...editCfg, musicBotGroupId: e.target.value.trim() })}
+                      placeholder="e.g. 12"
+                      className="glass-input w-full font-mono"
+                      dir="ltr"
                     />
                   </div>
                   <div>
@@ -1201,6 +1239,49 @@ export const MusicBotsPage: React.FC<MusicBotsPageProps> = ({
                         <Copy className="w-3 h-3" />
                         {isFa ? 'کپی لینک' : 'Copy Link'}
                       </button>
+                    </div>
+                    <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-white/10">
+                      <div>
+                        <label className="block text-slate-400 mb-1">
+                          {isFa ? 'ادمین‌های اختصاصی بات (UID یا DB ID، با کاما یا خط جدید)' : 'Dedicated Bot Admins (UID / DB ID)'}
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={(editCfg.adminUids || []).join('\n')}
+                          onChange={(e) =>
+                            setEditCfg({
+                              ...editCfg,
+                              adminUids: e.target.value.split(/[\n,]/).map((s) => s.trim()).filter(Boolean),
+                            })
+                          }
+                          placeholder="AbCdEfGh123456=..."
+                          className="glass-input w-full font-mono text-xs"
+                          dir="ltr"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">
+                          {isFa ? 'سرور گروپ‌های مجاز این بات (مثال: 6,7)' : 'Allowed Server Group IDs (e.g. 6,7)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={(editCfg.allowedGroupIds || []).join(',')}
+                          onChange={(e) =>
+                            setEditCfg({
+                              ...editCfg,
+                              allowedGroupIds: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
+                            })
+                          }
+                          placeholder="6,7"
+                          className="glass-input w-full font-mono text-xs"
+                          dir="ltr"
+                        />
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          {isFa
+                            ? 'اگر خالی بماند، کاربران داخل چنل می‌توانند دستور بدهند.'
+                            : 'Leave empty to allow channel members to run commands.'}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 )}

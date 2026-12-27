@@ -67,7 +67,7 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
     }
   }, [editCfg, editingBot]);
 
-  const createPresetFlow = async (preset: 'clock' | 'online_count' | 'staff_count' | 'support_poke' | 'welcome' | 'afk' | 'temp_channel') => {
+  const createPresetFlow = async (preset: 'clock' | 'online_count' | 'staff_count' | 'support_poke' | 'welcome' | 'afk' | 'temp_channel' | 'temp_music_bot') => {
     const firstCid = channels[0]?.cid || '1';
     const presets: Record<string, { name: string; type: string; config: any }> = {
       clock: {
@@ -75,14 +75,14 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
         type: 'clock',
         config: {
           channelId: firstCid,
-          template: '🕒 {time} | 📅 {shamsi}',
+          template: '🕒 {time} | 📅 {date}',
           timezone: 'Asia/Tehran',
           calendar: 'jalali',
           use24Hour: true,
-          persianDigits: true,
+          persianDigits: false,
           intervalSec: 15,
           updateDescription: false,
-          descriptionTemplate: 'تاریخ امروز: {weekday} {shamsi}',
+          descriptionTemplate: 'Date: {weekday} {date}',
         },
       },
       online_count: {
@@ -192,6 +192,21 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
           intervalSec: 15,
         },
       },
+      temp_music_bot: {
+        name: isFa ? 'بات ساخت موزیک‌بات شخصی موقت' : 'Temp Personal Music Bot Flow',
+        type: 'automation',
+        config: {
+          flowType: 'temp_music_bot',
+          tempMusicBotEnabled: true,
+          tempMusicTriggerChannelId: firstCid,
+          tempMusicMaxMinutes: 60,
+          panelBaseUrl: window.location.origin,
+          welcomeEnabled: false,
+          supportPokeEnabled: false,
+          afkMoverEnabled: false,
+          intervalSec: 20,
+        },
+      },
     };
 
     const p = presets[preset];
@@ -249,6 +264,9 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
     if (b.config?.flowType === 'support_poke' || b.config?.supportPokeEnabled) {
       return { label: isFa ? 'پوک استاف ساپورت' : 'Support Poke', icon: ShieldAlert, color: 'text-rose-400 bg-rose-500/15' };
     }
+    if (b.config?.flowType === 'temp_music_bot' || b.config?.tempMusicBotEnabled) {
+      return { label: isFa ? 'موزیک‌بات شخصی موقت' : 'Temp Music Bot', icon: Sparkles, color: 'text-fuchsia-400 bg-fuchsia-500/15' };
+    }
     if (b.config?.flowType === 'temp_channel' || b.config?.tempChannelEnabled) {
       return { label: isFa ? 'چنل موقت خودکار' : 'Temp Channel Bot', icon: FolderPlus, color: 'text-teal-400 bg-teal-500/15' };
     }
@@ -284,6 +302,9 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
           </button>
           <button onClick={() => createPresetFlow('temp_channel')} className="btn-secondary text-xs flex items-center gap-1.5">
             <Plus className="w-3.5 h-3.5 text-teal-400" /> {isFa ? 'بات ساخت چنل موقت' : 'Temp Channel Bot'}
+          </button>
+          <button onClick={() => createPresetFlow('temp_music_bot')} className="btn-secondary text-xs flex items-center gap-1.5">
+            <Plus className="w-3.5 h-3.5 text-fuchsia-400" /> {isFa ? 'بات موزیک شخصی موقت (۶۰ دقیقه)' : 'Temp Personal Music Bot'}
           </button>
         </div>
       </div>
@@ -430,14 +451,34 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">
-                    قالب نام کانال ({'{time}'}, {'{time_sec}'}, {'{shamsi}'}, {'{gregorian}'}, {'{weekday}'}, {'{online}'})
+                    قالب نام کانال ({'{time}'}, {'{time_sec}'}, {'{date}'}, {'{shamsi}'}, {'{gregorian}'}, {'{weekday}'}, {'{online}'})
                   </label>
                   <input
                     type="text"
                     value={editCfg.template || ''}
                     onChange={(e) => setEditCfg({ ...editCfg, template: e.target.value })}
                     className="glass-input w-full"
+                    dir="ltr"
                   />
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {[
+                      '🕒 {time} | 📅 {date}',
+                      '[cspacer]❖[ {time} • {date} ]❖',
+                      '⏰ {time_sec} | {weekday}',
+                      '『 {date} 』 ⌚ {time}',
+                      '🌐 {gregorian} | 🇮🇷 {shamsi}',
+                    ].map((tpl) => (
+                      <button
+                        key={tpl}
+                        type="button"
+                        onClick={() => setEditCfg({ ...editCfg, template: tpl })}
+                        className="px-2 py-1 rounded-lg text-[10px] bg-white/5 hover:bg-cyan-500/20 border border-white/10 text-slate-300 transition font-mono"
+                        dir="ltr"
+                      >
+                        {tpl}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <select
@@ -501,14 +542,34 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">
-                    قالب نام چنل (پیش‌فرض استاف: [cspacer]❖[ Sᴜᴘᴘᴏʀᴛ Oɴʟɪɴᴇ: {'{staff}'} ]❖)
+                    قالب نام چنل ({'{online}'}, {'{max}'}, {'{staff}'}, {'{percent}'}, {'{channels}'})
                   </label>
                   <input
                     type="text"
                     value={editCfg.template || ''}
                     onChange={(e) => setEditCfg({ ...editCfg, template: e.target.value })}
                     className="glass-input w-full font-mono text-xs"
+                    dir="ltr"
                   />
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {[
+                      '[cspacer]❖[ Oɴʟɪɴᴇ: {online}/{max} ]❖',
+                      '[cspacer]❖[ Sᴜᴘᴘᴏʀᴛ Oɴʟɪɴᴇ: {staff} ]❖',
+                      '『 👥 {online}/{max} • {percent}% 』',
+                      '🛡 Staff: {staff} | Users: {online}',
+                      '╭─ Online: {online}/{max} ─╮',
+                    ].map((tpl) => (
+                      <button
+                        key={tpl}
+                        type="button"
+                        onClick={() => setEditCfg({ ...editCfg, template: tpl })}
+                        className="px-2 py-1 rounded-lg text-[10px] bg-white/5 hover:bg-cyan-500/20 border border-white/10 text-slate-300 transition font-mono"
+                        dir="ltr"
+                      >
+                        {tpl}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">آیدی سرور گروپ‌های استاف (با کاما جدا کنید، مثال: 6,7)</label>
@@ -875,6 +936,71 @@ export const FlowsManager: React.FC<FlowsManagerProps> = ({
                           value={editCfg.tempPmTemplate || ''}
                           onChange={(e) => setEditCfg({ ...editCfg, tempPmTemplate: e.target.value })}
                           className="glass-input w-full"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+                )}
+
+                {/* Temporary Personal Music Bot Wizard Section */}
+                {(editCfg.flowType === 'temp_music_bot' || editCfg.flowType === 'combined' || editCfg.tempMusicBotEnabled) && (
+                <div className="p-4 rounded-xl bg-fuchsia-500/10 border border-fuchsia-500/25 space-y-3 text-xs">
+                  <label className="flex items-center justify-between font-medium text-fuchsia-300">
+                    <span>{isFa ? 'بات ساخت موزیک‌بات شخصی موقت (پیوی + حذف خودکار)' : 'Temp Personal Music Bot Wizard'}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editCfg.tempMusicBotEnabled)}
+                      onChange={(e) => setEditCfg({ ...editCfg, tempMusicBotEnabled: e.target.checked })}
+                    />
+                  </label>
+                  {editCfg.tempMusicBotEnabled && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-400 mb-1">
+                          {isFa ? 'چنل ورودی (کاربر اینجا می‌نشیند)' : 'Trigger Channel'}
+                        </label>
+                        <select
+                          value={editCfg.tempMusicTriggerChannelId || ''}
+                          onChange={(e) => setEditCfg({ ...editCfg, tempMusicTriggerChannelId: e.target.value })}
+                          className="glass-input w-full"
+                        >
+                          {channels.map((c) => (
+                            <option key={c.cid} value={c.cid}>#{c.cid} — {c.channel_name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">
+                          {isFa ? 'حداکثر مدت اعتبار (دقیقه، سقف ۶۰)' : 'Max Duration (min, cap 60)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={60}
+                          value={Math.min(60, editCfg.tempMusicMaxMinutes ?? 60)}
+                          onChange={(e) =>
+                            setEditCfg({
+                              ...editCfg,
+                              tempMusicMaxMinutes: Math.max(1, Math.min(60, Number(e.target.value) || 60)),
+                            })
+                          }
+                          className="glass-input w-full"
+                        />
+                      </div>
+                      <div className="md:col-span-2">
+                        <label className="block text-slate-400 mb-1">
+                          {isFa
+                            ? 'آیدی رول (Server Group) موزیک‌بات (به همه بات‌های موقت داده می‌شود)'
+                            : 'MusicBot Server Group ID (assigned to every created bot)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={editCfg.musicBotGroupId || ''}
+                          onChange={(e) => setEditCfg({ ...editCfg, musicBotGroupId: e.target.value.trim() })}
+                          placeholder="e.g. 12"
+                          className="glass-input w-full font-mono"
+                          dir="ltr"
                         />
                       </div>
                     </div>

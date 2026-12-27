@@ -19,6 +19,21 @@ function toPersianDigits(str: string): string {
   return str.replace(/\d/g, (d) => map[parseInt(d, 10)]);
 }
 
+function formatDateYmd(date: Date, timeZone: string, calendar: 'persian' | 'gregory'): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    calendar,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const y = parts.find((p) => p.type === 'year')?.value || '';
+  const m = parts.find((p) => p.type === 'month')?.value || '';
+  const d = parts.find((p) => p.type === 'day')?.value || '';
+  // Strip any calendar era suffix (e.g. "AP") that some Node ICU builds append
+  return `${y.replace(/\D/g, '')}/${m.replace(/\D/g, '')}/${d.replace(/\D/g, '')}`;
+}
+
 export function formatClockTemplate(cfg: ClockBotConfig, online = 0, max = 32): string {
   const now = new Date();
   const tz = cfg.timezone || 'Asia/Tehran';
@@ -34,30 +49,21 @@ export function formatClockTemplate(cfg: ClockBotConfig, online = 0, max = 32): 
     second: '2-digit',
   };
 
-  const localeBase = cfg.persianDigits ? 'fa-IR' : 'en-GB';
-  const time = new Intl.DateTimeFormat(localeBase, timeOpts).format(now);
-  const timeSec = new Intl.DateTimeFormat(localeBase, timeSecOpts).format(now);
+  const time = new Intl.DateTimeFormat('en-GB', timeOpts).format(now);
+  const timeSec = new Intl.DateTimeFormat('en-GB', timeSecOpts).format(now);
 
-  const shamsiDate = new Intl.DateTimeFormat(
-    cfg.persianDigits ? 'fa-IR-u-ca-persian' : 'en-US-u-ca-persian',
-    { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }
-  ).format(now);
-
-  const gregDate = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now);
+  // Always YYYY/MM/DD regardless of Persian vs English digits
+  const shamsiDate = formatDateYmd(now, tz, 'persian');
+  const gregDate = formatDateYmd(now, tz, 'gregory');
 
   const weekday = new Intl.DateTimeFormat(cfg.calendar === 'jalali' ? 'fa-IR' : 'en-US', {
     timeZone: tz,
     weekday: 'long',
   }).format(now);
 
-  const activeDate = cfg.calendar === 'jalali' ? shamsiDate : gregDate;
+  const activeDate = cfg.calendar === 'gregorian' ? gregDate : shamsiDate;
 
-  let result = (cfg.template || '🕒 {time} | {date}')
+  let result = (cfg.template || '🕒 {time} | 📅 {date}')
     .replace(/\{time\}/g, time)
     .replace(/\{time_sec\}/g, timeSec)
     .replace(/\{date\}/g, activeDate)

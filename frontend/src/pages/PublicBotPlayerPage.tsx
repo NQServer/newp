@@ -65,6 +65,22 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
     loudnorm: true,
   });
   const [eqDirty, setEqDirty] = useState(false);
+  const [adminUidsText, setAdminUidsText] = useState('');
+  const [allowedGroupsText, setAllowedGroupsText] = useState('');
+  const [adminsDirty, setAdminsDirty] = useState(false);
+  const [showConn, setShowConn] = useState(false);
+  const [customConnEnabled, setCustomConnEnabled] = useState(false);
+  const [customServerAddr, setCustomServerAddr] = useState('');
+  const [connDirty, setConnDirty] = useState(false);
+  const [connMsg, setConnMsg] = useState('');
+  const [newPlName, setNewPlName] = useState('');
+  const [targetPlId, setTargetPlId] = useState('');
+  const [linkTitle, setLinkTitle] = useState('');
+  const [linkArtist, setLinkArtist] = useState('');
+  const [linkUrl, setLinkUrl] = useState('');
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [mediaMsg, setMediaMsg] = useState('');
 
   const loadInfo = async () => {
     try {
@@ -104,6 +120,14 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
         setData(json);
         if (json.audioConfig && !eqDirty) {
           setEqCfg(json.audioConfig);
+        }
+        if (!adminsDirty) {
+          setAdminUidsText((json.adminUids || []).join('\n'));
+          setAllowedGroupsText((json.allowedGroupIds || []).join(','));
+        }
+        if (json.connectionConfig && !connDirty) {
+          setCustomConnEnabled(Boolean(json.connectionConfig.customConnectionEnabled));
+          setCustomServerAddr(json.connectionConfig.serverAddress || '');
         }
       }
     } catch {
@@ -363,6 +387,20 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
                 <AudioWaveform className="w-3.5 h-3.5" />
                 {isFa ? 'اکولایزر' : 'EQ'}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowConn((v) => !v);
+                  setConnMsg('');
+                }}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1 transition ${
+                  showConn
+                    ? 'bg-cyan-500/25 border-cyan-400/50 text-cyan-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                {isFa ? 'اتصال' : 'Server'}
+              </button>
             </div>
           </div>
 
@@ -388,6 +426,96 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
             </button>
           </form>
         </div>
+
+        {showConn && (
+          <div className="glass-card rounded-2xl p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+              <span className="font-semibold text-cyan-300">
+                {isFa ? 'تنظیمات اتصال اختصاصی این بات' : 'Bot Connection Settings'}
+              </span>
+              <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={customConnEnabled}
+                  onChange={(e) => {
+                    setConnDirty(true);
+                    setCustomConnEnabled(e.target.checked);
+                  }}
+                  className="w-4 h-4 accent-cyan-400"
+                />
+                {isFa ? 'استفاده از سرور اختصاصی' : 'Use custom server'}
+              </label>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              {isFa
+                ? 'با فعال‌سازی این گزینه، این بات دیگر از تنظیمات اتصال سرور اصلی پیروی نمی‌کند و فقط به آی‌پی و پورت زیر متصل می‌شود.'
+                : 'When enabled, this bot ignores the main server profile and connects only to the IP:Port below.'}
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={customServerAddr}
+                disabled={!customConnEnabled}
+                onChange={(e) => {
+                  setConnDirty(true);
+                  setCustomServerAddr(e.target.value);
+                }}
+                placeholder="92.114.50.45:9988"
+                className="glass-input flex-1 font-mono text-xs disabled:opacity-50"
+                dir="ltr"
+              />
+              <button
+                type="button"
+                disabled={busy || (customConnEnabled && !customServerAddr.trim())}
+                onClick={async () => {
+                  setConnMsg('');
+                  setActionError('');
+                  setBusy(true);
+                  try {
+                    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                    if (token) headers['Authorization'] = `Bearer ${token}`;
+                    const res = await fetch(`/api/public/player/${encodeURIComponent(slug)}/control`, {
+                      method: 'POST',
+                      headers,
+                      body: JSON.stringify({
+                        action: 'connection',
+                        payload: {
+                          customConnectionEnabled: customConnEnabled,
+                          serverAddress: customServerAddr.trim(),
+                          reconnect: true,
+                        },
+                      }),
+                    });
+                    const json = await res.json();
+                    if (!res.ok) {
+                      setActionError(json.error || (isFa ? 'خطا در ذخیره تنظیمات اتصال.' : 'Failed to save connection settings.'));
+                    } else {
+                      setConnDirty(false);
+                      if (json.reconnectError) {
+                        setActionError(`${isFa ? 'ذخیره شد ولی اتصال ناموفق بود:' : 'Saved, reconnect failed:'} ${json.reconnectError}`);
+                      } else {
+                        setConnMsg(isFa ? 'تنظیمات اتصال ذخیره و بات متصل شد.' : 'Connection saved and bot reconnected.');
+                      }
+                      await loadState(token);
+                    }
+                  } catch {
+                    setActionError(isFa ? 'خطا در ارتباط با سرور.' : 'Server connection error.');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="btn-primary text-xs px-4 shrink-0"
+              >
+                {isFa ? 'ذخیره و اتصال مجدد' : 'Save & Reconnect'}
+              </button>
+            </div>
+            {connMsg && (
+              <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px]">
+                {connMsg}
+              </div>
+            )}
+          </div>
+        )}
 
         {showEq && (
           <div className="glass-card rounded-2xl p-5 space-y-4 text-xs">
@@ -530,14 +658,245 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
                 );
               })}
             </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-white/10">
+              <div>
+                <label className="block text-slate-400 mb-1">
+                  {isFa ? 'ادمین‌های اختصاصی این بات (UID یا DB ID)' : 'Dedicated Bot Admins (UID / DB ID)'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={adminUidsText}
+                  onChange={(e) => {
+                    setAdminsDirty(true);
+                    setAdminUidsText(e.target.value);
+                  }}
+                  placeholder="UID..."
+                  className="glass-input w-full font-mono text-xs"
+                  dir="ltr"
+                />
+              </div>
+              <div className="space-y-2">
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    {isFa ? 'گروپ‌های مجاز این بات (مثال: 6,7)' : 'Allowed Group IDs'}
+                  </label>
+                  <input
+                    type="text"
+                    value={allowedGroupsText}
+                    onChange={(e) => {
+                      setAdminsDirty(true);
+                      setAllowedGroupsText(e.target.value);
+                    }}
+                    placeholder="6,7"
+                    className="glass-input w-full font-mono text-xs"
+                    dir="ltr"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    await sendControl('admins', {
+                      adminUids: adminUidsText,
+                      allowedGroupIds: allowedGroupsText,
+                    });
+                    setAdminsDirty(false);
+                  }}
+                  className="btn-secondary text-xs px-3 py-1.5"
+                >
+                  {isFa ? 'ذخیره ادمین‌های این بات' : 'Save Bot Admins'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
         <div className="space-y-4">
           <h2 className="text-sm font-semibold text-white flex items-center gap-2">
             <Music className="w-4 h-4 text-indigo-400" />
-            {isFa ? 'پلی‌لیست‌ها و آهنگ‌ها' : 'Playlists & Tracks'}
+            {isFa ? 'پلی‌لیست شخصی، ذخیره لینک و آپلود موزیک' : 'Personal Playlists, Links & Upload'}
           </h2>
+
+          {/* Create Personal Playlist + Save Link + Upload File */}
+          <div className="glass-card rounded-2xl p-4 space-y-3 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newPlName.trim()) return;
+                  setMediaMsg('');
+                  setActionError('');
+                  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                  if (token) headers['Authorization'] = `Bearer ${token}`;
+                  const res = await fetch(`/api/public/player/${encodeURIComponent(slug)}/playlists`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ name: newPlName.trim() }),
+                  });
+                  const json = await res.json();
+                  if (!res.ok) {
+                    setActionError(json.error || 'خطا در ساخت پلی‌لیست');
+                  } else {
+                    setNewPlName('');
+                    setTargetPlId(json.id);
+                    setMediaMsg(isFa ? 'پلی‌لیست شخصی ساخته شد.' : 'Personal playlist created.');
+                    await loadState(token);
+                  }
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={newPlName}
+                  onChange={(e) => setNewPlName(e.target.value)}
+                  placeholder={isFa ? 'نام پلی‌لیست جدید...' : 'New personal playlist...'}
+                  className="glass-input flex-1 text-xs"
+                />
+                <button type="submit" className="btn-primary text-xs px-3 shrink-0">
+                  {isFa ? 'ساخت لیست' : 'Create'}
+                </button>
+              </form>
+
+              <select
+                value={targetPlId || (playlists.find((p: any) => p.is_personal)?.id || '')}
+                onChange={(e) => setTargetPlId(e.target.value)}
+                className="glass-input text-xs"
+              >
+                <option value="">{isFa ? 'انتخاب پلی‌لیست شخصی مقصد...' : 'Select personal playlist...'}</option>
+                {playlists.filter((p: any) => p.is_personal).map((p: any) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const plId = targetPlId || playlists.find((p: any) => p.is_personal)?.id;
+                if (!plId || !linkUrl.trim()) {
+                  setActionError(isFa ? 'ابتدا یک پلی‌لیست شخصی بسازید/انتخاب کنید و لینک را وارد کنید.' : 'Select a personal playlist and enter a URL.');
+                  return;
+                }
+                setMediaMsg('');
+                setActionError('');
+                const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                if (token) headers['Authorization'] = `Bearer ${token}`;
+                const res = await fetch(`/api/public/player/${encodeURIComponent(slug)}/playlists/${encodeURIComponent(plId)}/tracks`, {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify({
+                    title: linkTitle.trim() || linkUrl.trim(),
+                    artist: linkArtist.trim(),
+                    url: linkUrl.trim(),
+                  }),
+                });
+                const json = await res.json();
+                if (!res.ok) {
+                  setActionError(json.error || 'خطا در ذخیره لینک');
+                } else {
+                  setLinkTitle('');
+                  setLinkArtist('');
+                  setLinkUrl('');
+                  setMediaMsg(isFa ? 'لینک موزیک ذخیره شد.' : 'Track link saved.');
+                  await loadState(token);
+                }
+              }}
+              className="grid grid-cols-1 md:grid-cols-4 gap-2 pt-2 border-t border-white/10"
+            >
+              <input
+                type="text"
+                value={linkTitle}
+                onChange={(e) => setLinkTitle(e.target.value)}
+                placeholder={isFa ? 'نام دلخواه موزیک...' : 'Custom title...'}
+                className="glass-input text-xs"
+              />
+              <input
+                type="text"
+                value={linkArtist}
+                onChange={(e) => setLinkArtist(e.target.value)}
+                placeholder={isFa ? 'خواننده (اختیاری)' : 'Artist (optional)'}
+                className="glass-input text-xs"
+              />
+              <input
+                type="text"
+                value={linkUrl}
+                onChange={(e) => setLinkUrl(e.target.value)}
+                placeholder={isFa ? 'لینک موزیک / یوتیوب...' : 'Music / YouTube URL...'}
+                className="glass-input text-xs"
+                dir="ltr"
+              />
+              <button type="submit" className="btn-secondary text-xs">
+                {isFa ? 'ذخیره در لیست' : 'Save Link'}
+              </button>
+            </form>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-white/10">
+              <input
+                type="text"
+                value={uploadTitle}
+                onChange={(e) => setUploadTitle(e.target.value)}
+                placeholder={isFa ? 'نام نمایشی فایل آپلودی (اختیاری)...' : 'Display title for upload (optional)...'}
+                className="glass-input flex-1 text-xs"
+              />
+              <label className={`btn-primary text-xs px-3 text-center cursor-pointer ${uploadBusy ? 'opacity-50 pointer-events-none' : ''}`}>
+                {uploadBusy ? (isFa ? 'در حال آپلود...' : 'Uploading...') : isFa ? 'آپلود موزیک (MP3/OGG/WAV)' : 'Upload Audio'}
+                <input
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUploadBusy(true);
+                    setMediaMsg('');
+                    setActionError('');
+                    try {
+                      const reader = new FileReader();
+                      const b64: string = await new Promise((resolve, reject) => {
+                        reader.onload = () => resolve(String(reader.result || ''));
+                        reader.onerror = () => reject(new Error('Read failed'));
+                        reader.readAsDataURL(file);
+                      });
+                      const plId = targetPlId || playlists.find((p: any) => p.is_personal)?.id || '';
+                      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                      if (token) headers['Authorization'] = `Bearer ${token}`;
+                      const res = await fetch(`/api/public/player/${encodeURIComponent(slug)}/audio/upload`, {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({
+                          filename: file.name,
+                          title: uploadTitle.trim() || file.name,
+                          mimeType: file.type || 'audio/mpeg',
+                          base64: b64,
+                          playlistId: plId,
+                        }),
+                      });
+                      const json = await res.json();
+                      if (!res.ok) {
+                        setActionError(json.error || 'خطا در آپلود فایل');
+                      } else {
+                        setUploadTitle('');
+                        setMediaMsg(isFa ? `فایل "${json.original_name}" آپلود شد.` : `Uploaded "${json.original_name}".`);
+                        await loadState(token);
+                      }
+                    } catch {
+                      setActionError(isFa ? 'خطا در آپلود فایل صوتی.' : 'Audio upload error.');
+                    } finally {
+                      setUploadBusy(false);
+                      e.target.value = '';
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            {mediaMsg && (
+              <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px]">
+                {mediaMsg}
+              </div>
+            )}
+          </div>
 
           {playlists.length === 0 ? (
             <div className="glass-card rounded-2xl p-5 text-xs text-slate-400">
@@ -547,21 +906,47 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {playlists.map((pl) => (
                 <div key={pl.id} className="glass-card rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="text-sm font-semibold text-white">{pl.name}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
+                        {pl.name}
+                        {pl.is_personal && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300">
+                            {isFa ? 'شخصی' : 'Personal'}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-400">
                         {(pl.tracks || []).length} {isFa ? 'ترک' : 'tracks'}
                       </div>
                     </div>
-                    <button
-                      onClick={() => sendControl('play', { playlistId: pl.id, index: 0 })}
-                      disabled={busy || (pl.tracks || []).length === 0}
-                      className="btn-secondary text-xs px-3 py-1.5 flex items-center gap-1"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      {isFa ? 'پخش لیست' : 'Play All'}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => sendControl('play', { playlistId: pl.id, index: 0 })}
+                        disabled={busy || (pl.tracks || []).length === 0}
+                        className="btn-secondary text-xs px-3 py-1.5 flex items-center gap-1"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        {isFa ? 'پخش' : 'Play'}
+                      </button>
+                      {pl.is_personal && (
+                        <button
+                          onClick={async () => {
+                            const headers: Record<string, string> = {};
+                            if (token) headers['Authorization'] = `Bearer ${token}`;
+                            await fetch(`/api/public/player/${encodeURIComponent(slug)}/playlists/${encodeURIComponent(pl.id)}`, {
+                              method: 'DELETE',
+                              headers,
+                            });
+                            await loadState(token);
+                          }}
+                          className="btn-danger px-2 py-1.5 text-[11px]"
+                          title={isFa ? 'حذف لیست' : 'Delete'}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="space-y-1.5 max-h-60 overflow-y-auto pe-1">
@@ -574,19 +959,81 @@ export const PublicBotPlayerPage: React.FC<PublicBotPlayerPageProps> = ({
                           <div className="text-xs text-slate-100 truncate">{trk.title}</div>
                           {trk.artist && <div className="text-[10px] text-slate-400 truncate">{trk.artist}</div>}
                         </div>
-                        <button
-                          onClick={() => sendControl('play', { playlistId: pl.id, index: idx })}
-                          disabled={busy}
-                          className="p-1.5 rounded-lg bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/35 shrink-0"
-                          title={isFa ? 'پخش' : 'Play'}
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => sendControl('play', { playlistId: pl.id, index: idx })}
+                            disabled={busy}
+                            className="p-1.5 rounded-lg bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/35"
+                            title={isFa ? 'پخش' : 'Play'}
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                          </button>
+                          {pl.is_personal && (
+                            <button
+                              onClick={async () => {
+                                const headers: Record<string, string> = {};
+                                if (token) headers['Authorization'] = `Bearer ${token}`;
+                                await fetch(
+                                  `/api/public/player/${encodeURIComponent(slug)}/playlists/${encodeURIComponent(pl.id)}/tracks/${encodeURIComponent(trk.id)}`,
+                                  { method: 'DELETE', headers }
+                                );
+                                await loadState(token);
+                              }}
+                              className="p-1 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/30 text-[10px]"
+                              title={isFa ? 'حذف' : 'Delete'}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {(data.audioFiles || []).length > 0 && (
+            <div className="glass-card rounded-2xl p-4 space-y-2">
+              <div className="text-xs font-semibold text-cyan-300">
+                {isFa ? 'فایل‌های آپلودشده این بات' : 'Uploaded Audio Files (This Bot)'}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(data.audioFiles || []).map((af: any) => (
+                  <div key={af.id} className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-900/60 text-xs">
+                    <span className="truncate text-slate-200">{af.original_name}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() =>
+                          sendControl('play', {
+                            url: `/api/music/stream/${af.filename}`,
+                            title: String(af.original_name || af.filename).replace(/\.[^.]+$/, ''),
+                            source_type: 'local',
+                          })
+                        }
+                        className="p-1.5 rounded-lg bg-emerald-500/20 text-emerald-300"
+                      >
+                        <Play className="w-3 h-3" />
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const headers: Record<string, string> = {};
+                          if (token) headers['Authorization'] = `Bearer ${token}`;
+                          await fetch(`/api/public/player/${encodeURIComponent(slug)}/audio/${encodeURIComponent(af.id)}`, {
+                            method: 'DELETE',
+                            headers,
+                          });
+                          await loadState(token);
+                        }}
+                        className="p-1 rounded-lg bg-rose-500/15 text-rose-300 text-[10px]"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

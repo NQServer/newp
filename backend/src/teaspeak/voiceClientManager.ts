@@ -337,6 +337,7 @@ export interface VoiceBotSession {
   playedMs: number;
   prebufferFrames: number;
   currentUrl: string;
+  resolvedStreamUrl: string;
   quality: 'low' | 'medium' | 'high' | 'studio';
   onTrackEnd?: () => void;
 }
@@ -492,6 +493,7 @@ class VoiceClientManager extends EventEmitter {
         playedMs: 0,
         prebufferFrames: 8,
         currentUrl: '',
+        resolvedStreamUrl: '',
         quality: 'high',
       };
 
@@ -665,10 +667,13 @@ class VoiceClientManager extends EventEmitter {
   public async isClientRankedOrAllowed(
     botId: string,
     invokerId: string,
-    allowedGroupIds?: string[]
+    allowedGroupIds?: string[],
+    adminUids?: string[]
   ): Promise<boolean> {
     if (!invokerId) return false;
     let groups: string[] = [];
+    let uid = '';
+    let cldbid = '';
     const extractGroups = (raw: any): string[] => {
       if (!raw) return [];
       if (Array.isArray(raw)) return raw.map((g) => String(g).trim()).filter(Boolean);
@@ -685,20 +690,34 @@ class VoiceClientManager extends EventEmitter {
             info?.clientServergroups ??
             info?.serverGroups
         );
+        uid = String(info?.client_unique_identifier ?? info?.uid ?? info?.uniqueId ?? '').trim();
+        cldbid = String(info?.client_database_id ?? info?.databaseId ?? '').trim();
       } catch {
         // Fallback to ServerQuery
       }
     }
-    if (groups.length === 0) {
+    if (groups.length === 0 || !uid) {
       const sqInfo = await teaSpeak.getClientInfo(invokerId).catch(() => null);
-      groups = extractGroups(sqInfo?.client_servergroups);
+      if (groups.length === 0) groups = extractGroups(sqInfo?.client_servergroups);
+      if (!uid) uid = String(sqInfo?.client_unique_identifier || '').trim();
+      if (!cldbid) cldbid = String(sqInfo?.client_database_id || '').trim();
     }
-    if (groups.length === 0) return false;
+
+    const dedicatedAdmins = (adminUids || []).map((u) => String(u).trim()).filter(Boolean);
+    if (dedicatedAdmins.length > 0) {
+      if ((uid && dedicatedAdmins.includes(uid)) || (cldbid && dedicatedAdmins.includes(cldbid))) {
+        return true;
+      }
+    }
 
     const allowed = (allowedGroupIds || []).map((g) => String(g).trim()).filter(Boolean);
     if (allowed.length > 0) {
       return groups.some((g) => allowed.includes(g));
     }
+    if (dedicatedAdmins.length > 0) {
+      return false;
+    }
+    if (groups.length === 0) return false;
     // Default: any server group other than Guest (8 / 0)
     return groups.some((g) => g !== '8' && g !== '0');
   }
@@ -724,6 +743,20 @@ class VoiceClientManager extends EventEmitter {
     await session.client
       .execCommand(`clientupdate client_nickname=${escapeTS(safeNick)}`)
       .catch(() => {});
+  }
+
+  public async moveBotToChannel(botId: string, channelId: string, channelPassword?: string): Promise<boolean> {
+    const session = this.sessions.get(botId);
+    if (!session || !session.connected || !channelId) return false;
+    try {
+      await clientMove(session.client, Number(session.clid), BigInt(channelId), channelPassword || undefined);
+      return true;
+    } catch {
+      if (session.clid) {
+        return teaSpeak.moveClient(session.clid, channelId).catch(() => false);
+      }
+      return false;
+    }
   }
 
   public async resolveTrackInfo(
@@ -762,7 +795,10 @@ class VoiceClientManager extends EventEmitter {
     }
 
     const cookieFile = path.join(path.dirname(config.dbPath), 'yt-cookies.txt');
-    const buildArgs = (withJsRuntime: boolean) => {
+    const potUrl = (process.env.POT_PROVIDER_URL || '').trim();
+    const isYouTube = isSearch || /youtube\.com|youtu\.be/i.test(cleanUrl);
+
+    const buildArgs = (withJsRuntime: boolean, playerClient?: string) => {
       const args = [
         '-f',
         'bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best',
@@ -773,6 +809,12 @@ class VoiceClientManager extends EventEmitter {
       if (withJsRuntime) {
         args.push('--js-runtimes', 'node');
       }
+      if (isYouTube && playerClient) {
+        args.push('--extractor-args', `youtube:player_client=${playerClient}`);
+      }
+      if (isYouTube && potUrl) {
+        args.push('--extractor-args', `youtubepot-bgutilhttp:base_url=${potUrl}`);
+      }
       if (fs.existsSync(cookieFile)) {
         args.push('--cookies', cookieFile);
       }
@@ -780,8 +822,8 @@ class VoiceClientManager extends EventEmitter {
       return args;
     };
 
-    const runYtDlp = async (withJsRuntime: boolean) => {
-      const { stdout } = await execFileAsync('yt-dlp', buildArgs(withJsRuntime), {
+    const runYtDlp = async (withJsRuntime: boolean, playerClient?: string) => {
+      const { stdout } = await execFileAsync('yt-dlp', buildArgs(withJsRuntime, playerClient), {
         timeout: 30000,
         maxBuffer: 10 * 1024 * 1024,
       });
@@ -802,21 +844,51 @@ class VoiceClientManager extends EventEmitter {
       };
     };
 
-    try {
-      return await runYtDlp(true);
-    } catch (err: any) {
-      const stderrText = String(err?.stderr || err?.message || '');
-      // Older yt-dlp builds don't recognize --js-runtimes; retry once without it
-      if (/no such option.*js-runtimes/i.test(stderrText)) {
-        return await runYtDlp(false);
+    const strategies: Array<{ js: boolean; client?: string }> = isYouTube
+      ? [
+          { js: true, client: 'tv,ios,mweb,web' },
+          { js: true, client: 'android,ios' },
+          { js: false, client: 'mweb,web_embedded' },
+        ]
+      : [
+          { js: true },
+          { js: false },
+        ];
+
+    let lastStderr = '';
+    for (const strat of strategies) {
+      try {
+        return await runYtDlp(strat.js, strat.client);
+      } catch (err: any) {
+        lastStderr = String(err?.stderr || err?.message || '');
+        if (/no such option.*js-runtimes/i.test(lastStderr) && strat.js) {
+          try {
+            return await runYtDlp(false, strat.client);
+          } catch (err2: any) {
+            lastStderr = String(err2?.stderr || err2?.message || '');
+          }
+        }
+        // Only continue trying alternate clients on YouTube bot-check / format / sign-in errors
+        if (!/sign in to confirm|not a bot|requested format|unable to extract|forbidden|403/i.test(lastStderr)) {
+          break;
+        }
       }
-      const shortErr = stderrText
+    }
+
+    if (/sign in to confirm|not a bot/i.test(lastStderr)) {
+      throw new Error(
+        'یوتیوب آی‌پی سرور را به عنوان بات تشخیص داد. در تنظیمات پنل فایل yt-cookies.txt را آپلود کنید یا POT_PROVIDER_URL (bgutil-ytdlp-pot-provider) را تنظیم کنید.'
+      );
+    }
+    const shortErr =
+      lastStderr
         .split('\n')
         .map((l) => l.trim())
         .filter((l) => l && /ERROR:/i.test(l))
-        .pop() || stderrText.split('\n').filter(Boolean).pop() || 'yt-dlp failed';
-      throw new Error(shortErr.slice(0, 220));
-    }
+        .pop() ||
+      lastStderr.split('\n').filter(Boolean).pop() ||
+      'yt-dlp failed';
+    throw new Error(shortErr.slice(0, 220));
   }
 
   public async resolveStreamUrl(url: string, useYtDlp = true): Promise<string> {
@@ -838,12 +910,14 @@ class VoiceClientManager extends EventEmitter {
   public async playUrl(opts: {
     botId: string;
     url: string;
+    resolvedStreamUrl?: string;
     volume?: number;
     quality?: 'low' | 'medium' | 'high' | 'studio';
     useYtDlp?: boolean;
     eq?: AudioEqOptions;
     seekSec?: number;
     prebufferFrames?: number;
+    seamless?: boolean;
     onTrackEnd?: () => void;
   }): Promise<{ streamUrl: string; title?: string; artist?: string }> {
     const session = this.sessions.get(opts.botId);
@@ -851,10 +925,22 @@ class VoiceClientManager extends EventEmitter {
       throw new Error('Bot is not connected to the server yet.');
     }
 
-    this.stopAudio(opts.botId);
+    const oldDecoder = session.decoderProc;
+    const oldEncoder = session.encoderProc;
+    const oldPlayedMs = session.playedMs;
+    const isSeamless = Boolean(opts.seamless && session.pacerActive && !session.paused && opts.resolvedStreamUrl);
+
+    if (!isSeamless) {
+      this.stopAudio(opts.botId);
+    } else if (session.endCheckTimer) {
+      clearInterval(session.endCheckTimer);
+      session.endCheckTimer = null;
+    }
     const myToken = ++session.trackToken;
 
-    const resolved = await this.resolveTrackInfo(opts.url, opts.useYtDlp !== false);
+    const resolved = opts.resolvedStreamUrl
+      ? { streamUrl: opts.resolvedStreamUrl }
+      : await this.resolveTrackInfo(opts.url, opts.useYtDlp !== false);
     // Abort if stopped or replaced while yt-dlp was resolving
     if (session.trackToken !== myToken || !session.connected) {
       return resolved;
@@ -862,33 +948,37 @@ class VoiceClientManager extends EventEmitter {
     const streamUrl = resolved.streamUrl;
     const vol = Math.max(0, Math.min(100, opts.volume ?? session.volume ?? 50));
     const quality = opts.quality || session.quality || 'high';
-    const bitrateMap = { low: '64k', medium: '96k', high: '128k', studio: '192k' };
-    const bitrate = bitrateMap[quality] || '128k';
+    const bitrateMap = { low: '64k', medium: '128k', high: '192k', studio: '256k' };
+    const bitrate = bitrateMap[quality] || '192k';
 
     session.volume = vol;
     session.quality = quality;
     session.currentUrl = opts.url;
+    session.resolvedStreamUrl = streamUrl;
     session.paused = false;
     session.manualStop = false;
-    session.playedMs = Math.max(0, Math.floor((opts.seekSec || 0) * 1000));
-    session.prebufferFrames = Math.max(4, Math.min(25, opts.prebufferFrames || 8));
-    session.onTrackEnd = opts.onTrackEnd;
+    session.playedMs = isSeamless ? oldPlayedMs : Math.max(0, Math.floor((opts.seekSec || 0) * 1000));
+    session.prebufferFrames = Math.max(3, Math.min(12, opts.prebufferFrames || 5));
+    if (opts.onTrackEnd) {
+      session.onTrackEnd = opts.onTrackEnd;
+    }
 
     const filterChain = buildAudioFilterChain(opts.eq);
     const isHttp = /^https?:\/\//i.test(streamUrl);
-    const seekArgs = opts.seekSec && opts.seekSec > 0 ? ['-ss', String(Math.floor(opts.seekSec))] : [];
+    const seekSec = opts.seekSec && opts.seekSec > 0 ? Math.floor(opts.seekSec) : 0;
+    const seekArgs = seekSec > 0 ? ['-ss', String(seekSec)] : [];
 
-    // Stage 1: Decode & apply EQ/loudnorm to raw 48kHz stereo PCM s16le
+    // Stage 1: Low-latency decode & EQ/loudnorm to raw 48kHz stereo PCM s16le
     const decArgs = [
       '-hide_banner',
       '-loglevel',
       'error',
       '-fflags',
-      '+discardcorrupt+genpts',
+      '+nobuffer+discardcorrupt+genpts',
       '-probesize',
-      '128k',
+      '64k',
       '-analyzeduration',
-      '1000000',
+      '500000',
       ...(isHttp
         ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5']
         : []),
@@ -907,11 +997,13 @@ class VoiceClientManager extends EventEmitter {
       'pipe:1',
     ];
 
-    // Stage 2: Encode scaled PCM to low-latency Ogg/Opus 20ms frames
+    // Stage 2: High-quality ultra-low-latency Ogg/Opus 20ms frames (-page_duration 20000 eliminates 1s Ogg mux lag!)
     const encArgs = [
       '-hide_banner',
       '-loglevel',
       'error',
+      '-fflags',
+      '+nobuffer',
       '-f',
       's16le',
       '-ar',
@@ -927,13 +1019,17 @@ class VoiceClientManager extends EventEmitter {
       '-vbr',
       'on',
       '-compression_level',
-      '5',
+      '10',
       '-packet_loss',
       '5',
       '-frame_duration',
       '20',
       '-application',
       'audio',
+      '-max_delay',
+      '0',
+      '-page_duration',
+      '20000',
       '-flush_packets',
       '1',
       '-f',
@@ -946,37 +1042,62 @@ class VoiceClientManager extends EventEmitter {
     session.decoderProc = decoder;
     session.encoderProc = encoder;
 
-    // Tight jitter queue keeps volume changes audible in ~200-350ms instead of 3-4s
-    const queueHighWater = Math.max(15, session.prebufferFrames + 6);
-    const queueLowWater = Math.max(8, Math.floor(queueHighWater / 2));
+    // Frame-accurate 20ms PCM pacing into encoder.stdin keeps volume latency ~40-80ms (zero 64KB kernel pipe lag!)
+    const PCM_FRAME_BYTES = 3840; // 48000 Hz * 2 ch * 2 bytes * 0.02s
+    const queueHighWater = Math.max(6, session.prebufferFrames + 2);
+    const queueLowWater = Math.max(3, Math.floor(queueHighWater / 2));
+    let pcmBuffer = Buffer.alloc(0);
+    let decoderEnded = false;
+    let swappedOld = !isSeamless;
 
-    let pcmLeftover: Buffer | null = null;
+    const killOldProcs = () => {
+      if (swappedOld) return;
+      swappedOld = true;
+      try { oldDecoder?.kill('SIGKILL'); } catch { /* ignore */ }
+      try { oldEncoder?.kill('SIGKILL'); } catch { /* ignore */ }
+    };
+
+    const feedEncoder = () => {
+      if (session.manualStop || session.trackToken !== myToken || session.encoderProc !== encoder || !encoder.stdin.writable) {
+        return;
+      }
+      while (
+        !session.paused &&
+        pcmBuffer.length >= PCM_FRAME_BYTES &&
+        session.frameQueue.length < queueHighWater
+      ) {
+        const frame = pcmBuffer.subarray(0, PCM_FRAME_BYTES);
+        pcmBuffer = pcmBuffer.subarray(PCM_FRAME_BYTES);
+        const scaled = scalePcmVolume(frame, session.volume);
+        const ok = encoder.stdin.write(scaled);
+        if (!ok) break;
+      }
+      if (decoderEnded && pcmBuffer.length < PCM_FRAME_BYTES) {
+        if (pcmBuffer.length >= 2) {
+          const evenLen = pcmBuffer.length - (pcmBuffer.length % 2);
+          encoder.stdin.write(scalePcmVolume(pcmBuffer.subarray(0, evenLen), session.volume));
+          pcmBuffer = Buffer.alloc(0);
+        }
+        try {
+          if (encoder.stdin.writable) encoder.stdin.end();
+        } catch { /* ignore */ }
+        return;
+      }
+      if (pcmBuffer.length < PCM_FRAME_BYTES * 4 && decoder.stdout && decoder.stdout.isPaused() && !session.paused) {
+        decoder.stdout.resume();
+      }
+    };
+
     decoder.stdout?.on('data', (chunk: Buffer) => {
-      if (session.manualStop || session.trackToken !== myToken || session.encoderProc !== encoder || !encoder.stdin.writable) return;
-      const buf = pcmLeftover ? Buffer.concat([pcmLeftover, chunk]) : chunk;
-      const evenLen = buf.length - (buf.length % 2);
-      pcmLeftover = evenLen < buf.length ? buf.subarray(evenLen) : null;
-      if (evenLen === 0) return;
-
-      const scaled = scalePcmVolume(buf.subarray(0, evenLen), session.volume);
-      const ok = encoder.stdin.write(scaled);
-      if ((!ok || session.frameQueue.length >= queueHighWater) && decoder.stdout && !decoder.stdout.isPaused()) {
+      if (session.manualStop || session.trackToken !== myToken) return;
+      pcmBuffer = pcmBuffer.length === 0 ? chunk : Buffer.concat([pcmBuffer, chunk]);
+      feedEncoder();
+      if (pcmBuffer.length >= PCM_FRAME_BYTES * 8 && decoder.stdout && !decoder.stdout.isPaused()) {
         decoder.stdout.pause();
       }
     });
 
-    encoder.stdin?.on('drain', () => {
-      if (
-        !session.paused &&
-        session.trackToken === myToken &&
-        session.frameQueue.length < queueLowWater &&
-        decoder.stdout &&
-        decoder.stdout.isPaused()
-      ) {
-        decoder.stdout.resume();
-      }
-    });
-
+    encoder.stdin?.on('drain', feedEncoder);
     encoder.stdin?.on('error', () => {
       // Ignore EPIPE when stopped
     });
@@ -985,25 +1106,31 @@ class VoiceClientManager extends EventEmitter {
       if (session.decoderProc === decoder) {
         session.decoderProc = null;
       }
-      try {
-        if (encoder.stdin.writable) encoder.stdin.end();
-      } catch {
-        // Ignore
-      }
+      decoderEnded = true;
+      feedEncoder();
     });
 
     const demuxer = new OggOpusDemuxer();
     encoder.stdout?.on('data', (chunk: Buffer) => {
       if (session.trackToken !== myToken) return;
-      demuxer.push(chunk, (packet) => {
-        session.frameQueue.push(packet);
-      });
+      const newFrames: Buffer[] = [];
+      demuxer.push(chunk, (packet) => newFrames.push(packet));
+      if (newFrames.length > 0) {
+        if (!swappedOld) {
+          // Hot-swap queue atomically once the new EQ/quality pipeline emits its first frame
+          session.frameQueue = newFrames;
+          killOldProcs();
+        } else {
+          session.frameQueue.push(...newFrames);
+        }
+      }
       if (session.frameQueue.length >= queueHighWater && decoder.stdout && !decoder.stdout.isPaused()) {
         decoder.stdout.pause();
       }
     });
 
     encoder.on('close', () => {
+      killOldProcs();
       if (session.encoderProc === encoder) {
         session.encoderProc = null;
       }
@@ -1029,6 +1156,11 @@ class VoiceClientManager extends EventEmitter {
         }
       }, 100);
     });
+
+    // If seamless hot-swap, the existing 20ms pacer keeps running with zero interruption!
+    if (isSeamless && session.senderTimer) {
+      return resolved;
+    }
 
     // High-precision monotonic 20ms pacer with configurable jitter pre-buffer
     session.pacerActive = true;
@@ -1056,10 +1188,12 @@ class VoiceClientManager extends EventEmitter {
               // Ignore transient UDP send error
             }
           }
+          feedEncoder();
           if (
             decoder.stdout &&
             decoder.stdout.isPaused() &&
-            session.frameQueue.length < queueLowWater
+            session.frameQueue.length < queueLowWater &&
+            pcmBuffer.length < PCM_FRAME_BYTES * 4
           ) {
             decoder.stdout.resume();
           }

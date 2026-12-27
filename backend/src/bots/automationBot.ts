@@ -1,10 +1,13 @@
+import fs from 'fs';
+import path from 'path';
+import { v4 as uuidv4 } from 'uuid';
 import { teaSpeak } from '../teaspeak/connector';
 import { voiceClientManager } from '../teaspeak/voiceClientManager';
-import { controlMusicBot, playTrackOnTeaSpeak, getPlaylistTracks, MusicBotConfig } from './musicBot';
-import { db } from '../db/database';
+import { controlMusicBot, connectMusicBotClient, playTrackOnTeaSpeak, getPlaylistTracks, MusicBotConfig } from './musicBot';
+import { db, audioDir } from '../db/database';
 
 export interface AutomationBotConfig {
-  flowType?: 'welcome' | 'support_poke' | 'afk_mover' | 'temp_channel' | 'combined';
+  flowType?: 'welcome' | 'support_poke' | 'afk_mover' | 'temp_channel' | 'temp_music_bot' | 'combined';
 
   // Welcome + Physical Welcome Bot + Welcome Music
   welcomeEnabled: boolean;
@@ -50,12 +53,36 @@ export interface AutomationBotConfig {
   tempEmptyDeleteMinutes?: number;
   tempPmTemplate?: string;
 
+  // Temporary Personal Music Bot Creator (Private Chat Wizard)
+  tempMusicBotEnabled?: boolean;
+  tempMusicTriggerChannelId?: string;
+  tempMusicMaxMinutes?: number;
+  musicBotGroupId?: string;
+  panelBaseUrl?: string;
+
   intervalSec?: number;
 }
 
 const pokeCooldowns = new Map<string, number>();
 const tempCreationLocks = new Map<string, number>();
 const welcomeMusicState = new Map<string, { playing: boolean; paused: boolean; emptySinceMs: number | null }>();
+const tempMusicWizard = new Map<
+  string,
+  {
+    flowId: string;
+    step: 'duration' | 'name';
+    ownerClid: string;
+    ownerCldbid: string;
+    ownerUid: string;
+    ownerName: string;
+    maxMinutes: number;
+    musicBotGroupId?: string;
+    durationMinutes?: number;
+    channelId: string;
+    panelBaseUrl?: string;
+    startedAtMs: number;
+  }
+>();
 
 function generatePassword(length = 6, mode: 'numeric' | 'alphanumeric' = 'numeric'): string {
   const chars =
@@ -269,28 +296,62 @@ export async function handleTempChannelEnter(
     .replace(/\{password\}/g, password)
     .replace(/\{minutes\}/g, String(emptyMinutes));
 
-  // Wait briefly after clientmove so TeaSpeak delivers the PM reliably
-  await new Promise((r) => setTimeout(r, 600));
-  // Prefer sending from a connected real Voice Client (never blocked by "Ignore ServerQuery")
-  let pmOk = await voiceClientManager.sendPrivateMessageFromAnyBot(event.clid, pmMsg).catch(() => false);
-  let via = pmOk ? 'bot_pm' : '';
-  if (!pmOk) {
-    pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, true).catch(() => false);
-    if (pmOk) via = 'sq_pm';
-  }
-  if (!pmOk) {
-    await new Promise((r) => setTimeout(r, 400));
-    pmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, false).catch(() => false);
-    if (pmOk) via = 'wq_pm_retry';
-  }
-  if (!pmOk) {
-    // TeaSpeak rejects pokes longer than 100 characters
-    const pokeText = `Channel: ${chName} | Pass: ${password}`.slice(0, 100);
-    const pokeOk = await teaSpeak.pokeClient(event.clid, pokeText, true).catch(() => false);
-    via = pokeOk ? 'poked' : 'failed';
+  // Wait briefly after clientmove so TeaSpeak opens the private chat reliably
+  await new Promise((r) => setTimeout(r, 900));
+  const deliveryNotes: string[] = [];
+  let pmOk = false;
+  let via = 'failed';
+
+  // 1. Prefer sending PM from a real connected Voice Client (opens private chat tab, bypasses "Ignore ServerQuery")
+  const botPmOk = await voiceClientManager.sendPrivateMessageFromAnyBot(event.clid, pmMsg).catch((e: any) => {
+    deliveryNotes.push(`bot_pm:${e?.message || 'err'}`);
+    return false;
+  });
+  if (botPmOk) {
+    pmOk = true;
+    via = 'bot_pm';
   }
 
-  return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password}, delivery=${via})`;
+  // 2. Fallback to ServerQuery private text message
+  if (!pmOk) {
+    const sqPmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, true).catch((e: any) => {
+      deliveryNotes.push(`sq_pm:${e?.message || 'err'}`);
+      return false;
+    });
+    if (sqPmOk) {
+      pmOk = true;
+      via = 'sq_pm';
+    }
+  }
+
+  // 3. Retry once via WebQuery private text message
+  if (!pmOk) {
+    await new Promise((r) => setTimeout(r, 400));
+    const wqPmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, false).catch((e: any) => {
+      deliveryNotes.push(`wq_pm:${e?.message || 'err'}`);
+      return false;
+    });
+    if (wqPmOk) {
+      pmOk = true;
+      via = 'wq_pm';
+    }
+  }
+
+  // 4. Final fallback: retry ServerQuery PM once more (never substitute poke silently)
+  if (!pmOk) {
+    await new Promise((r) => setTimeout(r, 500));
+    const sqRetryOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, true).catch((e: any) => {
+      deliveryNotes.push(`sq_retry:${e?.message || 'err'}`);
+      return false;
+    });
+    if (sqRetryOk) {
+      pmOk = true;
+      via = 'sq_pm_retry';
+    }
+  }
+
+  const extra = deliveryNotes.length > 0 ? `, errors=${deliveryNotes.join('|')}` : '';
+  return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password}, delivery=${via}${extra})`;
 }
 
 async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Promise<string | null> {
@@ -410,5 +471,244 @@ export async function runAutomationTick(botId: string, cfg: AutomationBotConfig)
     if (moved > 0) notes.push(`Moved ${moved} AFK client(s)`);
   }
 
+  // 4. Temp Personal Music Bot expiry cleanup
+  const expiredNote = await cleanupExpiredTempMusicBots(botId);
+  if (expiredNote) notes.push(expiredNote);
+
   return notes.length > 0 ? notes.join(' | ') : 'Flow active (event-driven)';
+}
+
+async function sendWizardPm(targetClid: string, message: string): Promise<boolean> {
+  const okBot = await voiceClientManager.sendPrivateMessageFromAnyBot(targetClid, message).catch(() => false);
+  if (okBot) return true;
+  const okSq = await teaSpeak.sendTextMessage(1, targetClid, message, true).catch(() => false);
+  if (okSq) return true;
+  return teaSpeak.sendTextMessage(1, targetClid, message, false).catch(() => false);
+}
+
+export async function handleTempMusicBotEnter(
+  flowId: string,
+  cfg: AutomationBotConfig,
+  event: { clid?: string; ctid?: string; client_nickname?: string; client_type?: string }
+): Promise<string | null> {
+  if (!cfg.tempMusicBotEnabled || !cfg.tempMusicTriggerChannelId || !event.clid || !event.ctid) return null;
+  if (String(event.client_type ?? '0') !== '0') return null;
+  if (String(event.ctid) !== String(cfg.tempMusicTriggerChannelId)) return null;
+
+  const existing = tempMusicWizard.get(String(event.clid));
+  if (existing && Date.now() - existing.startedAtMs < 15000) return null;
+
+  const info = await teaSpeak.getClientInfo(event.clid).catch(() => null);
+  const nick = info?.client_nickname || event.client_nickname || `User_${event.clid}`;
+  const ownerUid = String(info?.client_unique_identifier || '').trim();
+  const ownerCldbid = String(info?.client_database_id || '').trim();
+  const maxMinutes = Math.max(1, Math.min(60, Number(cfg.tempMusicMaxMinutes) || 60));
+
+  // Prevent creating duplicate active temp bots for the same owner
+  if (ownerUid) {
+    const active = db
+      .prepare('SELECT bot_id, expires_at_ms FROM temp_music_bots WHERE owner_uid = ? AND expires_at_ms > ? LIMIT 1')
+      .get(ownerUid, Date.now()) as { bot_id: string; expires_at_ms: number } | undefined;
+    if (active) {
+      const rem = Math.max(1, Math.ceil((active.expires_at_ms - Date.now()) / 60000));
+      await sendWizardPm(
+        event.clid,
+        `[COLOR=#f59e0b][B]⚠️ شما همین الان یک بات موزیک شخصی فعال دارید[/B][/COLOR] (زمان باقی‌مانده: [B]${rem} دقیقه[/B]).`
+      );
+      return null;
+    }
+  }
+
+  tempMusicWizard.set(String(event.clid), {
+    flowId,
+    step: 'duration',
+    ownerClid: String(event.clid),
+    ownerCldbid,
+    ownerUid,
+    ownerName: nick,
+    maxMinutes,
+    musicBotGroupId: cfg.musicBotGroupId,
+    channelId: String(event.ctid),
+    panelBaseUrl: cfg.panelBaseUrl,
+    startedAtMs: Date.now(),
+  });
+
+  await new Promise((r) => setTimeout(r, 700));
+  await sendWizardPm(
+    event.clid,
+    `[COLOR=#38bdf8][B]🎵 سلام ${nick}![/B][/COLOR] برای ساخت بات موزیک شخصی، لطفاً [B]مدت زمان نیاز[/B] خود را به دقیقه ارسال کنید (عدد بین [B]1[/B] تا [B]${maxMinutes}[/B] دقیقه — حداکثر ۶۰ دقیقه).`
+  );
+  return `Started temp music bot wizard for ${nick}`;
+}
+
+export async function handleTempMusicBotPrivateMessage(
+  invokerId: string,
+  _invokerName: string,
+  message: string
+): Promise<boolean> {
+  const session = tempMusicWizard.get(String(invokerId));
+  if (!session) return false;
+
+  if (Date.now() - session.startedAtMs > 5 * 60 * 1000) {
+    tempMusicWizard.delete(String(invokerId));
+    return false;
+  }
+
+  const text = String(message || '').trim();
+  if (!text) return false;
+
+  if (session.step === 'duration') {
+    const minutes = parseInt(text.replace(/[^\d]/g, ''), 10);
+    if (Number.isNaN(minutes) || minutes < 1) {
+      await sendWizardPm(
+        invokerId,
+        `[COLOR=#ef4444][B]❌ عدد نامعتبر است.[/B][/COLOR] لطفاً مدت زمان را بین [B]1[/B] تا [B]${session.maxMinutes}[/B] دقیقه بفرستید.`
+      );
+      return true;
+    }
+    if (minutes > session.maxMinutes || minutes > 60) {
+      await sendWizardPm(
+        invokerId,
+        `[COLOR=#ef4444][B]⛔ حداکثر زمان مجاز ${Math.min(60, session.maxMinutes)} دقیقه است.[/B][/COLOR] لطفاً عددی کوچک‌تر یا مساوی [B]${Math.min(60, session.maxMinutes)}[/B] وارد کنید.`
+      );
+      return true;
+    }
+    session.durationMinutes = minutes;
+    session.step = 'name';
+    session.startedAtMs = Date.now();
+    await sendWizardPm(
+      invokerId,
+      `[COLOR=#22c55e][B]✅ مدت زمان ${minutes} دقیقه ثبت شد.[/B][/COLOR]\nحالا [B]نام دلخواه[/B] برای بات موزیک خود را ارسال کنید (حداکثر ۲۵ کاراکتر):`
+    );
+    return true;
+  }
+
+  // Step 2: bot name -> create temp personal music bot
+  tempMusicWizard.delete(String(invokerId));
+  const botName = text.slice(0, 25) || `${session.ownerName} Music`.slice(0, 25);
+  const botId = `tbot_${uuidv4().slice(0, 8)}`;
+  const slug = `temp-${botId.slice(-6)}`;
+  const panelPassword = generatePassword(6, 'alphanumeric');
+  const durationMin = Math.min(60, Math.max(1, session.durationMinutes || 30));
+  const expiresAtMs = Date.now() + durationMin * 60 * 1000;
+
+  const info = await teaSpeak.getClientInfo(invokerId).catch(() => null);
+  const targetChannelId = String(info?.cid || session.channelId || '1');
+
+  const mCfg: MusicBotConfig = {
+    channelId: targetChannelId,
+    nickname: botName,
+    idleNickname: botName,
+    playingNameTemplate: '🎵 {name} | {track}',
+    description: `Temp Personal Bot (${session.ownerName})`,
+    volume: 50,
+    maxVolume: 100,
+    audioQuality: 'high',
+    eqPreset: 'flat',
+    loudnorm: true,
+    mode: 'voice',
+    autoReconnect: true,
+    reconnectDelaySec: 15,
+    resolveWithYtDlp: true,
+    autoDjEnabled: false,
+    autoDjPlaylistId: '',
+    autoPauseWhenEmpty: false,
+    autoResumeOnJoin: false,
+    chatCommandsEnabled: true,
+    commandPrefix: '!',
+    adminUids: session.ownerUid ? [session.ownerUid] : [],
+    musicBotGroupId: session.musicBotGroupId || '',
+    shuffle: false,
+    repeat: 'all',
+    intervalSec: 10,
+    shouldBeConnected: true,
+    userPanelEnabled: true,
+    userPanelSlug: slug,
+    userPanelPassword: panelPassword,
+  };
+
+  db.prepare(
+    'INSERT INTO bots (id, name, type, enabled, status, config_json) VALUES (?, ?, ?, 1, ?, ?)'
+  ).run(botId, botName, 'music', 'running', JSON.stringify(mCfg));
+
+  db.prepare(
+    'INSERT INTO temp_music_bots (bot_id, flow_id, owner_cldbid, owner_uid, owner_name, role_sgid, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(botId, session.flowId, session.ownerCldbid, session.ownerUid, session.ownerName, '', expiresAtMs);
+
+  try {
+    const conn = await connectMusicBotClient(botId, mCfg);
+    db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(
+      JSON.stringify({ ...mCfg, teaspeakClientId: conn.clid, identityString: conn.identityString }),
+      botId
+    );
+  } catch (err: any) {
+    db.prepare('UPDATE bots SET last_error = ? WHERE id = ?').run(err?.message || 'Connect failed', botId);
+  }
+
+  const base = (session.panelBaseUrl || process.env.PUBLIC_URL || '').replace(/\/$/, '');
+  const panelUrl = base ? `${base}/player/${encodeURIComponent(slug)}` : `/player/${encodeURIComponent(slug)}`;
+  await sendWizardPm(
+    invokerId,
+    `[COLOR=#22c55e][B]✅ بات موزیک شخصی شما ساخته شد![/B][/COLOR]\n` +
+      `🤖 نام بات: [B]${botName}[/B]\n` +
+      `⏱ مدت اعتبار: [B]${durationMin} دقیقه[/B]\n` +
+      `🔗 لینک پنل اختصاصی: [URL]${panelUrl}[/URL]\n` +
+      `🔑 رمز پنل: [B]${panelPassword}[/B]\n` +
+      `📍 به هر چنلی که می‌خواهید بروید و دستور [COLOR=#38bdf8][B]!come[/B][/COLOR] را برای بات خودتان بفرستید تا بلافاصله به آن چنل بیاید!`
+  );
+  return true;
+}
+
+export async function cleanupExpiredTempMusicBots(flowId?: string): Promise<string | null> {
+  const now = Date.now();
+  const rows = flowId
+    ? (db
+        .prepare('SELECT * FROM temp_music_bots WHERE flow_id = ? AND expires_at_ms <= ?')
+        .all(flowId, now) as any[])
+    : (db.prepare('SELECT * FROM temp_music_bots WHERE expires_at_ms <= ?').all(now) as any[]);
+
+  if (rows.length === 0) return null;
+
+  let removed = 0;
+  for (const row of rows) {
+    const botId = String(row.bot_id);
+    // 1. Disconnect voice client
+    await voiceClientManager.disconnectBotClient(botId).catch(() => {});
+
+    // 2. Delete all personal uploaded audio files from disk & DB
+    const files = db
+      .prepare('SELECT id, filename FROM audio_files WHERE owner_bot_id = ?')
+      .all(botId) as { id: string; filename: string }[];
+    for (const f of files) {
+      const p = path.join(audioDir, f.filename);
+      if (fs.existsSync(p)) {
+        try { fs.unlinkSync(p); } catch { /* ignore */ }
+      }
+      db.prepare('DELETE FROM audio_files WHERE id = ?').run(f.id);
+    }
+
+    // 3. Delete all personal playlists (tracks cascade)
+    db.prepare('DELETE FROM playlists WHERE owner_bot_id = ?').run(botId);
+
+    // 4. Delete bot identity & bot record
+    db.prepare('DELETE FROM bot_identities WHERE bot_id = ?').run(botId);
+    db.prepare('DELETE FROM bots WHERE id = ?').run(botId);
+
+    // 5. Notify owner if online
+    if (row.owner_uid) {
+      const clients = await teaSpeak.getClientList().catch(() => []);
+      const online = clients.find((c) => String(c.client_unique_identifier || '') === String(row.owner_uid));
+      if (online?.clid) {
+        await sendWizardPm(
+          online.clid,
+          `[COLOR=#ef4444][B]⌛ زمان بات موزیک شخصی شما به پایان رسید[/B][/COLOR] و بات همراه با تمام دیتاهایش حذف شد.`
+        ).catch(() => {});
+      }
+    }
+
+    db.prepare('DELETE FROM temp_music_bots WHERE bot_id = ?').run(botId);
+    removed++;
+  }
+
+  return removed > 0 ? `Removed ${removed} expired temp personal music bot(s)` : null;
 }

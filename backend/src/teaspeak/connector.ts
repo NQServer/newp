@@ -378,6 +378,39 @@ export class TeaSpeakConnector extends EventEmitter {
     return this.runCommand('setclientchannelgroup', { cgid, cid, cldbid });
   }
 
+  public async createServerGroup(name: string) {
+    return this.runCommand('servergroupadd', { name: name.slice(0, 30) }, true);
+  }
+
+  public async deleteServerGroup(sgid: string | number, force = true) {
+    return this.runCommand('servergroupdel', { sgid, force: force ? 1 : 0 }, true);
+  }
+
+  public async addClientToServerGroup(sgid: string | number, cldbid: string | number) {
+    return this.runCommand('servergroupaddclient', { sgid, cldbid }, true);
+  }
+
+  public async removeClientFromServerGroup(sgid: string | number, cldbid: string | number) {
+    return this.runCommand('servergroupdelclient', { sgid, cldbid }, true);
+  }
+
+  public async listServerGroups() {
+    return this.runCommand('servergrouplist', {}, true);
+  }
+
+  public async findServerGroupIdByName(keyword: string): Promise<string> {
+    const clean = keyword.trim().toLowerCase();
+    if (!clean) return '';
+    const res = await this.listServerGroups().catch(() => null);
+    if (!res?.ok || !Array.isArray(res.data)) return '';
+    const regular = res.data.filter((g) => String(g.type ?? '1') === '1');
+    const pool = regular.length > 0 ? regular : res.data;
+    const match =
+      pool.find((g) => String(g.name || '').trim().toLowerCase() === clean) ||
+      pool.find((g) => String(g.name || '').toLowerCase().includes(clean));
+    return match?.sgid ? String(match.sgid) : '';
+  }
+
   public async createMusicBot(cid?: string | number) {
     let res = await this.runCommand('musicbotcreate', cid ? { cid } : {}, true);
     if (!res.ok && cid) {

@@ -7,6 +7,7 @@ export interface MusicBotConfig {
   teaspeakClientId?: string;
   identityString?: string;
   shouldBeConnected?: boolean;
+  customConnectionEnabled?: boolean;
   serverAddress?: string;
   channelId: string;
   channelPassword?: string;
@@ -47,6 +48,8 @@ export interface MusicBotConfig {
   chatCommandsEnabled: boolean;
   commandPrefix: string;
   allowedGroupIds?: string[];
+  adminUids?: string[];
+  musicBotGroupId?: string;
   shuffle: boolean;
   repeat: 'none' | 'one' | 'all';
   intervalSec?: number;
@@ -295,8 +298,34 @@ export async function applyLiveMusicConfig(
     prevCfg.loudnorm !== nextCfg.loudnorm;
 
   if (audioChanged && state.isPlaying && state.currentTrack && voiceClientManager.isConnected(botId)) {
+    const session = voiceClientManager.getSession(botId);
     const curSec = state.currentTrack.source_type === 'radio' ? 0 : voiceClientManager.getPlayedSeconds(botId);
-    await playTrackOnTeaSpeak(botId, nextCfg, state.currentTrack, curSec).catch(() => {});
+    // Hot-swap decoder/encoder seamlessly using cached stream URL (no stop, no yt-dlp re-fetch)
+    if (session?.resolvedStreamUrl) {
+      await voiceClientManager
+        .playUrl({
+          botId,
+          url: state.currentTrack.url,
+          resolvedStreamUrl: session.resolvedStreamUrl,
+          volume: state.volume,
+          quality: nextCfg.audioQuality || 'high',
+          seekSec: curSec,
+          prebufferFrames: nextCfg.prebufferFrames ?? 5,
+          seamless: true,
+          eq: {
+            eqPreset: nextCfg.eqPreset,
+            eqBass: nextCfg.eqBass,
+            eqLowMid: nextCfg.eqLowMid,
+            eqMid: nextCfg.eqMid,
+            eqHighMid: nextCfg.eqHighMid,
+            eqTreble: nextCfg.eqTreble,
+            loudnorm: nextCfg.loudnorm,
+          },
+        })
+        .catch(() => {});
+    } else {
+      await playTrackOnTeaSpeak(botId, nextCfg, state.currentTrack, curSec).catch(() => {});
+    }
   }
 }
 
@@ -593,79 +622,158 @@ export async function handleMusicBotTextMessage(
     }
   };
 
+  // Enforce per-bot dedicated admins/groups if configured
+  const hasPerBotRestrictions =
+    (cfg.adminUids && cfg.adminUids.length > 0) ||
+    (cfg.allowedGroupIds && cfg.allowedGroupIds.length > 0);
+  const publicCmds = new Set(['help', 'commands', 'np']);
+  if (hasPerBotRestrictions && !publicCmds.has(cmd)) {
+    const allowed = await voiceClientManager.isClientRankedOrAllowed(
+      botId,
+      msg.invokerId,
+      cfg.allowedGroupIds,
+      cfg.adminUids
+    );
+    if (!allowed) {
+      await reply(
+        `[COLOR=#ef4444][B]⛔ دسترسی ندارید![/B][/COLOR] فقط ادمین‌های اختصاصی بات [B]${row.name}[/B] مجاز به اجرای دستور [COLOR=#38bdf8]${prefix}${cmd}[/COLOR] هستند.`
+      );
+      return;
+    }
+  }
+
   try {
     if ((cmd === 'play' || cmd === 'yt') && arg) {
       const targetUrl = /^https?:\/\//i.test(arg) || /^ytsearch\d*:/i.test(arg) || arg.startsWith('/api/music/')
         ? arg
         : `ytsearch1:${arg}`;
       const st = await controlMusicBot(botId, cfg, 'play', { url: targetUrl });
-      await reply(`▶ Playing: ${st.currentTrack?.title || arg}`);
+      await reply(
+        `[COLOR=#22c55e][B]▶ در حال پخش:[/B][/COLOR] [B]${st.currentTrack?.title || arg}[/B]`
+      );
     } else if (cmd === 'play') {
       const st = await controlMusicBot(botId, cfg, 'play');
-      await reply(st.currentTrack ? `▶ Playing: ${st.currentTrack.title}` : 'ℹ️ No track found in playlist.');
+      await reply(
+        st.currentTrack
+          ? `[COLOR=#22c55e][B]▶ در حال پخش:[/B][/COLOR] [B]${st.currentTrack.title}[/B]`
+          : `[COLOR=#f59e0b][B]ℹ️ پلی‌لیست خالی است.[/B][/COLOR]`
+      );
     } else if (cmd === 'radio' && arg) {
       await controlMusicBot(botId, cfg, 'radio', { url: arg });
-      await reply(`📻 Playing radio: ${arg}`);
+      await reply(`[COLOR=#22c55e][B]📻 پخش رادیو:[/B][/COLOR] [COLOR=#38bdf8]${arg}[/COLOR]`);
     } else if (cmd === 'skip' || cmd === 'next') {
       const st = await controlMusicBot(botId, cfg, 'next');
-      await reply(st.currentTrack ? `⏭️ Skipped to: ${st.currentTrack.title}` : '⏭️ No next track.');
+      await reply(
+        st.currentTrack
+          ? `[COLOR=#38bdf8][B]⏭️ ترک بعدی:[/B][/COLOR] [B]${st.currentTrack.title}[/B]`
+          : `[COLOR=#f59e0b][B]⏭️ ترک بعدی موجود نیست.[/B][/COLOR]`
+      );
     } else if (cmd === 'prev') {
       const st = await controlMusicBot(botId, cfg, 'prev');
-      await reply(st.currentTrack ? `⏮️ Previous: ${st.currentTrack.title}` : '⏮️ No previous track.');
+      await reply(
+        st.currentTrack
+          ? `[COLOR=#38bdf8][B]⏮️ ترک قبلی:[/B][/COLOR] [B]${st.currentTrack.title}[/B]`
+          : `[COLOR=#f59e0b][B]⏮️ ترک قبلی موجود نیست.[/B][/COLOR]`
+      );
     } else if (cmd === 'pause') {
       await controlMusicBot(botId, cfg, 'pause');
-      await reply('⏸️ Paused.');
+      await reply(`[COLOR=#f59e0b][B]⏸️ پخش موقتاً متوقف شد.[/B][/COLOR]`);
     } else if (cmd === 'resume') {
       const st = await controlMusicBot(botId, cfg, 'resume');
-      await reply(st.currentTrack ? `▶ Resumed: ${st.currentTrack.title}` : '▶ Resumed.');
+      await reply(
+        st.currentTrack
+          ? `[COLOR=#22c55e][B]▶ ادامه پخش:[/B][/COLOR] [B]${st.currentTrack.title}[/B]`
+          : `[COLOR=#22c55e][B]▶ پخش ادامه یافت.[/B][/COLOR]`
+      );
     } else if (cmd === 'stop') {
       await controlMusicBot(botId, cfg, 'stop');
-      await reply('⏹️ Stopped.');
+      await reply(`[COLOR=#ef4444][B]⏹️ پخش به‌طور کامل متوقف شد.[/B][/COLOR]`);
     } else if ((cmd === 'vol' || cmd === 'volume') && arg) {
       const vol = parseInt(arg, 10);
       if (!Number.isNaN(vol)) {
         const st = await controlMusicBot(botId, cfg, 'volume', { volume: vol });
-        await reply(`🔊 Volume: ${st.volume}%`);
+        await reply(`[COLOR=#38bdf8][B]🔊 ولوم تنظیم شد روی:[/B][/COLOR] [COLOR=#22c55e][B]${st.volume}%[/B][/COLOR]`);
       } else {
-        await reply(`Usage: ${prefix}vol <0-100>`);
+        await reply(`[COLOR=#f59e0b][B]⚠️ فرمت صحیح:[/B][/COLOR] [B]${prefix}vol <0-100>[/B]`);
       }
     } else if (cmd === 'np') {
       const st = getMusicRuntimeState(botId, cfg);
-      await reply(st.currentTrack ? `🎵 Now Playing: ${st.currentTrack.title}` : '⏹️ Nothing playing');
+      await reply(
+        st.currentTrack
+          ? `[COLOR=#38bdf8][B]🎵 در حال پخش:[/B][/COLOR] [B]${st.currentTrack.title}[/B] [COLOR=#94a3b8](Vol: ${st.volume}%)[/COLOR]`
+          : `[COLOR=#94a3b8][B]⏹️ در حال حاضر چیزی پخش نمی‌شود.[/B][/COLOR]`
+      );
     } else if (cmd === 'autodj') {
       const st = await controlMusicBot(botId, cfg, 'autodj');
-      await reply(`✨ Auto-DJ: ${st.autoDjActive ? 'ON' : 'OFF'}`);
+      await reply(
+        `[COLOR=#a855f7][B]✨ Auto-DJ:[/B][/COLOR] ${st.autoDjActive ? '[COLOR=#22c55e][B]روشن (ON)[/B][/COLOR]' : '[COLOR=#ef4444][B]خاموش (OFF)[/B][/COLOR]'}`
+      );
     } else if (cmd === 'eq' && arg) {
       const nextCfg = { ...cfg, eqPreset: arg };
       db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(JSON.stringify(nextCfg), botId);
       await applyLiveMusicConfig(botId, cfg, nextCfg);
-      await reply(`🎛️ EQ preset set to: ${arg}`);
+      await reply(`[COLOR=#38bdf8][B]🎛️ اکولایزر تغییر کرد به:[/B][/COLOR] [B]${arg}[/B]`);
     } else if (cmd === 'link') {
       const allowed = await voiceClientManager.isClientRankedOrAllowed(
         botId,
         msg.invokerId,
-        cfg.allowedGroupIds
+        cfg.allowedGroupIds,
+        cfg.adminUids
       );
       if (!allowed) {
-        await reply('⛔ Only admins and ranked users can request the player link.');
+        await reply(`[COLOR=#ef4444][B]⛔ فقط ادمین‌های این بات می‌توانند لینک پنل را دریافت کنند.[/B][/COLOR]`);
         return;
       }
       if (!cfg.userPanelEnabled) {
-        await reply('ℹ️ User player panel is not enabled for this bot yet.');
+        await reply(`[COLOR=#f59e0b][B]ℹ️ پنل کاربری برای این بات فعال نشده است.[/B][/COLOR]`);
         return;
       }
       const slug = (cfg.userPanelSlug || botId).trim();
       const base = (cfg.panelBaseUrl || process.env.PUBLIC_URL || '').replace(/\/$/, '');
       const url = base ? `${base}/player/${encodeURIComponent(slug)}` : `/player/${encodeURIComponent(slug)}`;
-      await voiceClientManager.sendPrivateMessage(botId, msg.invokerId, `🔗 ${row.name} Player Panel: ${url}`);
+      await voiceClientManager.sendPrivateMessage(
+        botId,
+        msg.invokerId,
+        `[COLOR=#38bdf8][B]🔗 پنل شخصی ${row.name}:[/B][/COLOR] [URL]${url}[/URL]`
+      );
+    } else if (cmd === 'come' || cmd === 'join' || cmd === 'move') {
+      let targetCid = '';
+      if (cmd === 'move' && arg) {
+        targetCid = arg.replace(/[^\d]/g, '');
+      } else if (msg.invokerId) {
+        const invInfo = await teaSpeak.getClientInfo(msg.invokerId).catch(() => null);
+        targetCid = String(invInfo?.cid || '');
+      }
+      if (!targetCid) {
+        await reply(`[COLOR=#ef4444][B]❌ چنل مقصد پیدا نشد.[/B][/COLOR]`);
+      } else {
+        const moved = await voiceClientManager.moveBotToChannel(botId, targetCid);
+        if (moved) {
+          const fresh = loadFreshMusicConfig(botId, cfg);
+          db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(
+            JSON.stringify({ ...fresh, channelId: targetCid }),
+            botId
+          );
+          await reply(`[COLOR=#22c55e][B]📍 بات به چنل #${targetCid} منتقل شد.[/B][/COLOR]`);
+        } else {
+          await reply(`[COLOR=#ef4444][B]❌ انتقال بات به چنل #${targetCid} ناموفق بود.[/B][/COLOR]`);
+        }
+      }
     } else if (cmd === 'help' || cmd === 'commands') {
       await reply(
-        `📋 Commands: ${prefix}play <url/name>, ${prefix}radio <url>, ${prefix}pause, ${prefix}resume, ${prefix}stop, ${prefix}skip, ${prefix}prev, ${prefix}vol <0-100>, ${prefix}np, ${prefix}autodj, ${prefix}eq <preset>, ${prefix}link`
+        `[COLOR=#38bdf8][B]📋 دستورات ${row.name}:[/B][/COLOR] ` +
+          `[B]${prefix}play[/B] <لینک/نام> | [B]${prefix}radio[/B] <لینک> | [B]${prefix}pause[/B] | [B]${prefix}resume[/B] | ` +
+          `[B]${prefix}stop[/B] | [B]${prefix}skip[/B] | [B]${prefix}prev[/B] | [B]${prefix}vol[/B] <0-100> | ` +
+          `[B]${prefix}np[/B] | [B]${prefix}autodj[/B] | [B]${prefix}eq[/B] <preset> | [B]${prefix}come[/B] | [B]${prefix}move[/B] <cid> | [B]${prefix}link[/B]`
+      );
+    } else {
+      await reply(
+        `[COLOR=#ef4444][B]❌ دستور اشتباه است:[/B][/COLOR] [B]${prefix}${cmd}[/B] — برای مشاهده لیست دستورات [COLOR=#38bdf8][B]${prefix}help[/B][/COLOR] را ارسال کنید.`
       );
     }
   } catch (err: any) {
     logFn?.('error', `[${row.name}] Chat command error (${prefix}${cmd}): ${err.message}`);
-    await reply(`❌ Error: ${String(err.message || err).slice(0, 180)}`).catch(() => {});
+    await reply(`[COLOR=#ef4444][B]❌ خطا:[/B][/COLOR] ${String(err.message || err).slice(0, 180)}`).catch(() => {});
   }
 }
 
@@ -674,10 +782,13 @@ export async function connectMusicBotClient(
   cfg: MusicBotConfig,
   logFn?: (level: 'info' | 'warn' | 'error', text: string) => void
 ): Promise<{ clid: string; identityString: string }> {
-  return voiceClientManager.connectBotClient({
+  const conn = await voiceClientManager.connectBotClient({
     botId,
     nickname: cfg.idleNickname || cfg.nickname || 'Jacob Music',
-    serverAddress: cfg.serverAddress,
+    serverAddress:
+      cfg.customConnectionEnabled && cfg.serverAddress?.trim()
+        ? cfg.serverAddress.trim()
+        : undefined,
     channelId: cfg.channelId,
     channelPassword: cfg.channelPassword,
     serverPassword: cfg.serverPassword,
@@ -695,6 +806,22 @@ export async function connectMusicBotClient(
       handleMusicBotTextMessage(botId, msg, logFn).catch(() => {});
     },
   });
+
+  // Automatically assign the existing Music BOT server role (never creates a new group)
+  if (conn.clid && !cfg.customConnectionEnabled) {
+    (async () => {
+      const explicitId = String(cfg.musicBotGroupId || '').trim();
+      const targetSgid = explicitId || (await teaSpeak.findServerGroupIdByName('Music BOT'));
+      if (!targetSgid) return;
+      const info = await teaSpeak.getClientInfo(conn.clid);
+      const cldbid = String(info?.client_database_id || '');
+      if (cldbid) {
+        await teaSpeak.addClientToServerGroup(targetSgid, cldbid);
+      }
+    })().catch(() => {});
+  }
+
+  return conn;
 }
 
 export async function runAutoDjTick(botId: string, cfg: MusicBotConfig): Promise<string> {

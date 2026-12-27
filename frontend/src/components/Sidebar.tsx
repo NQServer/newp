@@ -38,7 +38,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <aside className="w-64 shrink-0 border-e border-slate-800/80 bg-slate-950/80 backdrop-blur-xl flex flex-col justify-between p-4">
+    <aside className="w-64 shrink-0 border-e glass-surface flex flex-col justify-between p-4">
       <div>
         <div className="flex items-center gap-3 px-2 py-3 mb-6">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500 to-violet-600 flex items-center justify-center shadow-lg shadow-cyan-500/25">
