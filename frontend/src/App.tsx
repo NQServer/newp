@@ -21,6 +21,10 @@ export function App() {
     const saved = localStorage.getItem('panel_theme');
     return saved === 'light' || saved === 'night' ? saved : 'dark';
   });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+    () => localStorage.getItem('panel_sidebar_collapsed') === '1'
+  );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('dashboard');
 
   const [connected, setConnected] = useState(false);
@@ -40,6 +44,10 @@ export function App() {
     localStorage.setItem('panel_theme', theme);
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('panel_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+  }, [sidebarCollapsed]);
 
   const loadAll = async () => {
     if (!getToken()) return;
@@ -117,12 +125,16 @@ export function App() {
         setActiveTab={setActiveTab}
         lang={lang}
         connected={connected}
+        collapsed={sidebarCollapsed}
+        setCollapsed={setSidebarCollapsed}
+        mobileOpen={mobileMenuOpen}
+        setMobileOpen={setMobileMenuOpen}
         onLogout={() => {
           setToken(null);
           setAuthed(false);
         }}
       />
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-screen">
         <Topbar
           title={titles[activeTab] || t.brand}
           lang={lang}
@@ -130,41 +142,44 @@ export function App() {
           theme={theme}
           setTheme={setTheme}
           onRefresh={loadAll}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
           serverName={serverInfo?.virtualserver_name}
         />
-        <main className="flex-1 p-6 overflow-y-auto">
-          {activeTab === 'dashboard' && (
-            <Dashboard
-              lang={lang}
-              serverInfo={serverInfo}
-              bots={bots}
-              logs={logs}
-              onToggleBot={handleToggleBot}
-            />
-          )}
-          {activeTab === 'flows' && (
-            <FlowsManager
-              lang={lang}
-              bots={bots}
-              channels={channels}
-              onRefresh={loadAll}
-              onToggleBot={handleToggleBot}
-            />
-          )}
-          {activeTab === 'musicBots' && (
-            <MusicBotsPage
-              lang={lang}
-              bots={bots}
-              channels={channels}
-              onRefresh={loadAll}
-              onToggleBot={handleToggleBot}
-            />
-          )}
-          {activeTab === 'mediaLibrary' && <MediaLibraryPage lang={lang} bots={bots} />}
-          {activeTab === 'server' && (
-            <ServerTree lang={lang} channels={channels} clients={clients} onRefresh={loadAll} />
-          )}
-          {activeTab === 'settings' && <Settings lang={lang} onRefresh={loadAll} />}
+        <main className="flex-1 p-4 sm:p-6">
+          <div className="max-w-[1440px] mx-auto">
+            {activeTab === 'dashboard' && (
+              <Dashboard
+                lang={lang}
+                serverInfo={serverInfo}
+                bots={bots}
+                logs={logs}
+                onToggleBot={handleToggleBot}
+              />
+            )}
+            {activeTab === 'flows' && (
+              <FlowsManager
+                lang={lang}
+                bots={bots}
+                channels={channels}
+                onRefresh={loadAll}
+                onToggleBot={handleToggleBot}
+              />
+            )}
+            {activeTab === 'musicBots' && (
+              <MusicBotsPage
+                lang={lang}
+                bots={bots}
+                channels={channels}
+                onRefresh={loadAll}
+                onToggleBot={handleToggleBot}
+              />
+            )}
+            {activeTab === 'mediaLibrary' && <MediaLibraryPage lang={lang} bots={bots} />}
+            {activeTab === 'server' && (
+              <ServerTree lang={lang} channels={channels} clients={clients} onRefresh={loadAll} />
+            )}
+            {activeTab === 'settings' && <Settings lang={lang} onRefresh={loadAll} />}
+          </div>
         </main>
       </div>
     </div>

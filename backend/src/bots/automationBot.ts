@@ -286,57 +286,54 @@ export async function handleTempChannelEnter(
 
   const emptyMinutes = Math.max(1, Number(cfg.tempEmptyDeleteMinutes) || 10);
   const defaultPm =
-    `Channel Created: {channel} | Password: {password} | ` +
-    `You have been granted Channel Admin. ` +
-    `Rules: Empty channels are automatically deleted after {minutes} minute(s).`;
+    `[COLOR=#22c55e][B]✅ چنل موقت شما ساخته شد![/B][/COLOR] | ` +
+    `چنل: [B]{channel}[/B] | پسورد: [COLOR=#38bdf8][B]{password}[/B][/COLOR] | ` +
+    `دسترسی Channel Admin داده شد. در صورت خالی بودن به مدت {minutes} دقیقه حذف می‌شود.`;
 
   const pmMsg = (cfg.tempPmTemplate || defaultPm)
     .replace(/\{username\}/g, nick)
     .replace(/\{channel\}/g, chName)
     .replace(/\{password\}/g, password)
-    .replace(/\{minutes\}/g, String(emptyMinutes));
+    .replace(/\{minutes\}/g, String(emptyMinutes))
+    .replace(/\r\n/g, '\n')
+    .trim();
+  const singleLinePm = pmMsg.replace(/\n+/g, ' | ');
 
   // Wait briefly after clientmove so TeaSpeak updates client state reliably
-  await new Promise((r) => setTimeout(r, 700));
+  await new Promise((r) => setTimeout(r, 800));
   const deliveryNotes: string[] = [];
   let pmOk = false;
   let via = 'failed';
   const targetClid = Number(event.clid);
 
-  // 1. Official TeaSpeak ServerQuery private message: sendtextmessage targetmode=1 target=<clid> msg=<escaped>
-  try {
-    const sqRes = await teaSpeak.runCommand(
-      'sendtextmessage',
-      { targetmode: 1, target: targetClid, msg: pmMsg },
-      true
-    );
-    if (sqRes.ok) {
-      pmOk = true;
-      via = 'sq_pm';
-    } else {
-      deliveryNotes.push(`sq_pm:${sqRes.code}:${sqRes.message}`);
-    }
-  } catch (e: any) {
-    deliveryNotes.push(`sq_pm:${e?.message || 'err'}`);
-  }
-
-  // 2. Fallback to WebQuery private text message
-  if (!pmOk) {
+  const trySend = async (preferSq: boolean, text: string, label: string): Promise<boolean> => {
     try {
-      const wqRes = await teaSpeak.runCommand(
+      const res = await teaSpeak.runCommand(
         'sendtextmessage',
-        { targetmode: 1, target: targetClid, msg: pmMsg },
-        false
+        { targetmode: 1, target: targetClid, msg: text },
+        preferSq
       );
-      if (wqRes.ok) {
-        pmOk = true;
-        via = 'wq_pm';
-      } else {
-        deliveryNotes.push(`wq_pm:${wqRes.code}:${wqRes.message}`);
+      if (res.ok) {
+        via = label;
+        return true;
       }
+      deliveryNotes.push(`${label}:${res.code}:${res.message}`);
+      return false;
     } catch (e: any) {
-      deliveryNotes.push(`wq_pm:${e?.message || 'err'}`);
+      deliveryNotes.push(`${label}:${e?.message || 'err'}`);
+      return false;
     }
+  };
+
+  // 1. Official ServerQuery PM
+  pmOk = await trySend(true, pmMsg, 'sq_pm');
+  // 2. Retry single-line ServerQuery PM (some TeaSpeak builds reject raw escaped newlines in templates)
+  if (!pmOk && singleLinePm !== pmMsg) {
+    pmOk = await trySend(true, singleLinePm, 'sq_pm_1l');
+  }
+  // 3. Fallback to WebQuery PM
+  if (!pmOk) {
+    pmOk = await trySend(false, singleLinePm, 'wq_pm');
   }
 
   const extra = deliveryNotes.length > 0 ? `, errors=${deliveryNotes.join('|')}` : '';
@@ -495,9 +492,18 @@ export async function handleTempMusicBotEnter(
   if (existing && Date.now() - existing.startedAtMs < 15000) return null;
 
   const info = await teaSpeak.getClientInfo(event.clid).catch(() => null);
-  const nick = info?.client_nickname || event.client_nickname || `User_${event.clid}`;
-  const ownerUid = String(info?.client_unique_identifier || '').trim();
-  const ownerCldbid = String(info?.client_database_id || '').trim();
+  let nick = info?.client_nickname || event.client_nickname || `User_${event.clid}`;
+  let ownerUid = String(info?.client_unique_identifier || info?.uid || info?.client_unique_id || '').trim();
+  let ownerCldbid = String(info?.client_database_id || '').trim();
+  if (!ownerUid || !ownerCldbid) {
+    const clients = await teaSpeak.getClientList().catch(() => []);
+    const matched = clients.find((c) => String(c.clid) === String(event.clid));
+    if (matched) {
+      if (!nick) nick = matched.client_nickname || nick;
+      if (!ownerUid) ownerUid = String(matched.client_unique_identifier || '').trim();
+      if (!ownerCldbid) ownerCldbid = String(matched.client_database_id || '').trim();
+    }
+  }
   const maxMinutes = Math.max(1, Math.min(60, Number(cfg.tempMusicMaxMinutes) || 60));
 
   // Prevent creating duplicate active temp bots for the same owner
@@ -525,7 +531,7 @@ export async function handleTempMusicBotEnter(
     ownerName: nick,
     maxMinutes,
     musicBotGroupId: cfg.musicBotGroupId,
-    channelId: String(event.ctid),
+    channelId: String(cfg.tempMusicTriggerChannelId),
     panelBaseUrl: cfg.panelBaseUrl,
     startedAtMs: Date.now(),
   });
@@ -605,11 +611,12 @@ export async function handleTempMusicBotPrivateMessage(
   const durationMin = Math.min(60, Math.max(1, session.durationMinutes || 30));
   const expiresAtMs = Date.now() + durationMin * 60 * 1000;
 
-  const info = await teaSpeak.getClientInfo(invokerId).catch(() => null);
-  const targetChannelId = String(info?.cid || session.channelId || '1');
+  // Always spawn newly created temp bots in the configured station channel
+  const stationChannelId = String(session.channelId || '1');
+  const ownerAdmins = Array.from(new Set([session.ownerUid, session.ownerCldbid].filter(Boolean)));
 
   const mCfg: MusicBotConfig = {
-    channelId: targetChannelId,
+    channelId: stationChannelId,
     nickname: botName,
     idleNickname: botName,
     playingNameTemplate: '🎵 {name} | {track}',
@@ -629,7 +636,7 @@ export async function handleTempMusicBotPrivateMessage(
     autoResumeOnJoin: false,
     chatCommandsEnabled: true,
     commandPrefix: '!',
-    adminUids: session.ownerUid ? [session.ownerUid] : [],
+    adminUids: ownerAdmins,
     musicBotGroupId: session.musicBotGroupId || '',
     shuffle: false,
     repeat: 'all',
