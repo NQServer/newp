@@ -1046,7 +1046,7 @@ class VoiceClientManager extends EventEmitter {
     const PCM_FRAME_BYTES = 3840; // 48000 Hz * 2 ch * 2 bytes * 0.02s
     const queueHighWater = Math.max(6, session.prebufferFrames + 2);
     const queueLowWater = Math.max(3, Math.floor(queueHighWater / 2));
-    let pcmBuffer = Buffer.alloc(0);
+    let pcmBuffer: Buffer = Buffer.alloc(0);
     let decoderEnded = false;
     let swappedOld = !isSeamless;
 

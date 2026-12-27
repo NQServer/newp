@@ -48,6 +48,7 @@ export interface TeaSpeakClient {
   clid: string;
   cid: string;
   client_database_id: string;
+  client_unique_identifier?: string;
   client_nickname: string;
   client_type: string;
   client_servergroups?: string;
