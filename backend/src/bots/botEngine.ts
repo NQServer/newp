@@ -20,6 +20,18 @@ export class BotEngine extends EventEmitter {
   private timers = new Map<string, NodeJS.Timeout>();
 
   public init(): void {
+    voiceClientManager.on('textMessage', async (data: { botId: string; invokerId: string; invokerName: string; message: string; targetMode: number }) => {
+      if (Number(data.targetMode) !== 1 || !data.invokerId || !data.message) return;
+      const handled = await handleTempMusicBotPrivateMessage(
+        data.invokerId,
+        data.invokerName,
+        data.message
+      ).catch(() => false);
+      if (handled) {
+        this.log(data.botId, 'info', `[TempMusicWizard] Processed PM reply from ${data.invokerName || data.invokerId}`);
+      }
+    });
+
     teaSpeak.on('cliententer', (data) => {
       const flows = this.listBots().filter((b) => b.enabled && b.type === 'automation');
       const evt = { ...data, ctid: data.ctid || data.cid };

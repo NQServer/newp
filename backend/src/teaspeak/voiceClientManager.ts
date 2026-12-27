@@ -523,7 +523,7 @@ class VoiceClientManager extends EventEmitter {
       let lastTmSig = '';
       let lastTmAt = 0;
       const dispatchTextMessage = (msg: any) => {
-        if (!opts.onTextMessage || !msg) return;
+        if (!msg) return;
         const invokerId = String(
           msg.invokerId ?? msg.invokerid ?? msg.invoker?.clid ?? msg.invoker?.id ?? ''
         );
@@ -538,7 +538,14 @@ class VoiceClientManager extends EventEmitter {
         if (sig === lastTmSig && now - lastTmAt < 150) return;
         lastTmSig = sig;
         lastTmAt = now;
-        opts.onTextMessage({ invokerId, invokerName, message, targetMode });
+        this.emit('textMessage', {
+          botId: opts.botId,
+          invokerId,
+          invokerName,
+          message,
+          targetMode,
+        });
+        opts.onTextMessage?.({ invokerId, invokerName, message, targetMode });
       };
       cAny.on('textMessage', dispatchTextMessage);
       cAny.on('textmessage', dispatchTextMessage);
@@ -613,16 +620,34 @@ class VoiceClientManager extends EventEmitter {
     }
   }
 
+  private async sendClientText(
+    session: VoiceBotSession,
+    targetMode: 1 | 2,
+    targetId: bigint,
+    message: string
+  ): Promise<boolean> {
+    try {
+      await sendTextMessage(session.client, targetMode, targetId, message);
+      return true;
+    } catch {
+      try {
+        const targetPart = targetMode === 1 ? ` target=${targetId.toString()}` : '';
+        await session.client.execCommand(
+          `sendtextmessage targetmode=${targetMode}${targetPart} msg=${escapeTS(message)}`
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
   public async sendPrivateMessage(botId: string, targetClid: string, message: string): Promise<boolean> {
     if (!targetClid) return false;
     const session = this.sessions.get(botId);
     if (session && session.connected) {
-      try {
-        await sendTextMessage(session.client, 1, BigInt(targetClid), message);
-        return true;
-      } catch {
-        // Fallback to ServerQuery
-      }
+      const ok = await this.sendClientText(session, 1, BigInt(targetClid), message);
+      if (ok) return true;
     }
     return teaSpeak.sendTextMessage(1, targetClid, message, true).catch(() => false);
   }
@@ -630,19 +655,8 @@ class VoiceClientManager extends EventEmitter {
   public async sendChannelMessage(botId: string, message: string, channelId?: string): Promise<boolean> {
     const session = this.sessions.get(botId);
     if (session && session.connected) {
-      try {
-        await sendTextMessage(session.client, 2, 0n, message);
-        return true;
-      } catch {
-        if (channelId) {
-          try {
-            await sendTextMessage(session.client, 2, BigInt(channelId), message);
-            return true;
-          } catch {
-            // Fallback to ServerQuery
-          }
-        }
-      }
+      if (await this.sendClientText(session, 2, 0n, message)) return true;
+      if (channelId && (await this.sendClientText(session, 2, BigInt(channelId), message))) return true;
     }
     if (channelId) {
       return teaSpeak.sendTextMessage(2, channelId, message, true).catch(() => false);
@@ -650,15 +664,23 @@ class VoiceClientManager extends EventEmitter {
     return false;
   }
 
-  public async sendPrivateMessageFromAnyBot(targetClid: string, message: string): Promise<boolean> {
+  public async sendPrivateMessageFromAnyBot(
+    targetClid: string,
+    message: string,
+    preferBotId?: string
+  ): Promise<boolean> {
     if (!targetClid) return false;
-    for (const session of this.sessions.values()) {
-      if (!session.connected) continue;
-      try {
-        await sendTextMessage(session.client, 1, BigInt(targetClid), message);
+    const tid = BigInt(targetClid);
+    if (preferBotId) {
+      const pref = this.sessions.get(preferBotId);
+      if (pref && pref.connected && (await this.sendClientText(pref, 1, tid, message))) {
         return true;
-      } catch {
-        // Try next connected bot
+      }
+    }
+    for (const session of this.sessions.values()) {
+      if (!session.connected || session.botId === preferBotId) continue;
+      if (await this.sendClientText(session, 1, tid, message)) {
+        return true;
       }
     }
     return false;

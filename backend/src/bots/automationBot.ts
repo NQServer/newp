@@ -296,57 +296,46 @@ export async function handleTempChannelEnter(
     .replace(/\{password\}/g, password)
     .replace(/\{minutes\}/g, String(emptyMinutes));
 
-  // Wait briefly after clientmove so TeaSpeak opens the private chat reliably
-  await new Promise((r) => setTimeout(r, 900));
+  // Wait briefly after clientmove so TeaSpeak updates client state reliably
+  await new Promise((r) => setTimeout(r, 700));
   const deliveryNotes: string[] = [];
   let pmOk = false;
   let via = 'failed';
+  const targetClid = Number(event.clid);
 
-  // 1. Prefer sending PM from a real connected Voice Client (opens private chat tab, bypasses "Ignore ServerQuery")
-  const botPmOk = await voiceClientManager.sendPrivateMessageFromAnyBot(event.clid, pmMsg).catch((e: any) => {
-    deliveryNotes.push(`bot_pm:${e?.message || 'err'}`);
-    return false;
-  });
-  if (botPmOk) {
-    pmOk = true;
-    via = 'bot_pm';
-  }
-
-  // 2. Fallback to ServerQuery private text message
-  if (!pmOk) {
-    const sqPmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, true).catch((e: any) => {
-      deliveryNotes.push(`sq_pm:${e?.message || 'err'}`);
-      return false;
-    });
-    if (sqPmOk) {
+  // 1. Official TeaSpeak ServerQuery private message: sendtextmessage targetmode=1 target=<clid> msg=<escaped>
+  try {
+    const sqRes = await teaSpeak.runCommand(
+      'sendtextmessage',
+      { targetmode: 1, target: targetClid, msg: pmMsg },
+      true
+    );
+    if (sqRes.ok) {
       pmOk = true;
       via = 'sq_pm';
+    } else {
+      deliveryNotes.push(`sq_pm:${sqRes.code}:${sqRes.message}`);
     }
+  } catch (e: any) {
+    deliveryNotes.push(`sq_pm:${e?.message || 'err'}`);
   }
 
-  // 3. Retry once via WebQuery private text message
+  // 2. Fallback to WebQuery private text message
   if (!pmOk) {
-    await new Promise((r) => setTimeout(r, 400));
-    const wqPmOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, false).catch((e: any) => {
+    try {
+      const wqRes = await teaSpeak.runCommand(
+        'sendtextmessage',
+        { targetmode: 1, target: targetClid, msg: pmMsg },
+        false
+      );
+      if (wqRes.ok) {
+        pmOk = true;
+        via = 'wq_pm';
+      } else {
+        deliveryNotes.push(`wq_pm:${wqRes.code}:${wqRes.message}`);
+      }
+    } catch (e: any) {
       deliveryNotes.push(`wq_pm:${e?.message || 'err'}`);
-      return false;
-    });
-    if (wqPmOk) {
-      pmOk = true;
-      via = 'wq_pm';
-    }
-  }
-
-  // 4. Final fallback: retry ServerQuery PM once more (never substitute poke silently)
-  if (!pmOk) {
-    await new Promise((r) => setTimeout(r, 500));
-    const sqRetryOk = await teaSpeak.sendTextMessage(1, event.clid, pmMsg, true).catch((e: any) => {
-      deliveryNotes.push(`sq_retry:${e?.message || 'err'}`);
-      return false;
-    });
-    if (sqRetryOk) {
-      pmOk = true;
-      via = 'sq_pm_retry';
     }
   }
 
@@ -478,12 +467,19 @@ export async function runAutomationTick(botId: string, cfg: AutomationBotConfig)
   return notes.length > 0 ? notes.join(' | ') : 'Flow active (event-driven)';
 }
 
-async function sendWizardPm(targetClid: string, message: string): Promise<boolean> {
-  const okBot = await voiceClientManager.sendPrivateMessageFromAnyBot(targetClid, message).catch(() => false);
-  if (okBot) return true;
-  const okSq = await teaSpeak.sendTextMessage(1, targetClid, message, true).catch(() => false);
+const recentWizardMsgs = new Map<string, number>();
+
+async function sendWizardPm(targetClid: string, message: string, _preferBotId?: string): Promise<boolean> {
+  const tid = Number(targetClid);
+  const okSq = await teaSpeak
+    .runCommand('sendtextmessage', { targetmode: 1, target: tid, msg: message }, true)
+    .then((r) => r.ok)
+    .catch(() => false);
   if (okSq) return true;
-  return teaSpeak.sendTextMessage(1, targetClid, message, false).catch(() => false);
+  return teaSpeak
+    .runCommand('sendtextmessage', { targetmode: 1, target: tid, msg: message }, false)
+    .then((r) => r.ok)
+    .catch(() => false);
 }
 
 export async function handleTempMusicBotEnter(
@@ -513,7 +509,8 @@ export async function handleTempMusicBotEnter(
       const rem = Math.max(1, Math.ceil((active.expires_at_ms - Date.now()) / 60000));
       await sendWizardPm(
         event.clid,
-        `[COLOR=#f59e0b][B]⚠️ شما همین الان یک بات موزیک شخصی فعال دارید[/B][/COLOR] (زمان باقی‌مانده: [B]${rem} دقیقه[/B]).`
+        `[COLOR=#f59e0b][B]⚠️ شما همین الان یک بات موزیک شخصی فعال دارید[/B][/COLOR] (زمان باقی‌مانده: [B]${rem} دقیقه[/B]).`,
+        flowId
       );
       return null;
     }
@@ -536,7 +533,8 @@ export async function handleTempMusicBotEnter(
   await new Promise((r) => setTimeout(r, 700));
   await sendWizardPm(
     event.clid,
-    `[COLOR=#38bdf8][B]🎵 سلام ${nick}![/B][/COLOR] برای ساخت بات موزیک شخصی، لطفاً [B]مدت زمان نیاز[/B] خود را به دقیقه ارسال کنید (عدد بین [B]1[/B] تا [B]${maxMinutes}[/B] دقیقه — حداکثر ۶۰ دقیقه).`
+    `[COLOR=#38bdf8][B]🎵 سلام ${nick}![/B][/COLOR] برای ساخت بات موزیک شخصی، لطفاً [B]مدت زمان نیاز[/B] خود را به دقیقه ارسال کنید (عدد بین [B]1[/B] تا [B]${maxMinutes}[/B] دقیقه — حداکثر ۶۰ دقیقه).`,
+    flowId
   );
   return `Started temp music bot wizard for ${nick}`;
 }
@@ -557,19 +555,33 @@ export async function handleTempMusicBotPrivateMessage(
   const text = String(message || '').trim();
   if (!text) return false;
 
+  // Deduplicate simultaneous UDP voice client + ServerQuery deliveries
+  const now = Date.now();
+  const dedupKey = `${invokerId}:${session.step}:${text}`;
+  const lastAt = recentWizardMsgs.get(dedupKey) || 0;
+  if (now - lastAt < 2000) return true;
+  recentWizardMsgs.set(dedupKey, now);
+  if (recentWizardMsgs.size > 200) {
+    for (const [k, t] of recentWizardMsgs.entries()) {
+      if (now - t > 10000) recentWizardMsgs.delete(k);
+    }
+  }
+
   if (session.step === 'duration') {
     const minutes = parseInt(text.replace(/[^\d]/g, ''), 10);
     if (Number.isNaN(minutes) || minutes < 1) {
       await sendWizardPm(
         invokerId,
-        `[COLOR=#ef4444][B]❌ عدد نامعتبر است.[/B][/COLOR] لطفاً مدت زمان را بین [B]1[/B] تا [B]${session.maxMinutes}[/B] دقیقه بفرستید.`
+        `[COLOR=#ef4444][B]❌ عدد نامعتبر است.[/B][/COLOR] لطفاً مدت زمان را بین [B]1[/B] تا [B]${session.maxMinutes}[/B] دقیقه بفرستید.`,
+        session.flowId
       );
       return true;
     }
     if (minutes > session.maxMinutes || minutes > 60) {
       await sendWizardPm(
         invokerId,
-        `[COLOR=#ef4444][B]⛔ حداکثر زمان مجاز ${Math.min(60, session.maxMinutes)} دقیقه است.[/B][/COLOR] لطفاً عددی کوچک‌تر یا مساوی [B]${Math.min(60, session.maxMinutes)}[/B] وارد کنید.`
+        `[COLOR=#ef4444][B]⛔ حداکثر زمان مجاز ${Math.min(60, session.maxMinutes)} دقیقه است.[/B][/COLOR] لطفاً عددی کوچک‌تر یا مساوی [B]${Math.min(60, session.maxMinutes)}[/B] وارد کنید.`,
+        session.flowId
       );
       return true;
     }
@@ -578,7 +590,8 @@ export async function handleTempMusicBotPrivateMessage(
     session.startedAtMs = Date.now();
     await sendWizardPm(
       invokerId,
-      `[COLOR=#22c55e][B]✅ مدت زمان ${minutes} دقیقه ثبت شد.[/B][/COLOR]\nحالا [B]نام دلخواه[/B] برای بات موزیک خود را ارسال کنید (حداکثر ۲۵ کاراکتر):`
+      `[COLOR=#22c55e][B]✅ مدت زمان ${minutes} دقیقه ثبت شد.[/B][/COLOR]\nحالا [B]نام دلخواه[/B] برای بات موزیک خود را ارسال کنید (حداکثر ۲۵ کاراکتر):`,
+      session.flowId
     );
     return true;
   }
@@ -654,7 +667,8 @@ export async function handleTempMusicBotPrivateMessage(
       `⏱ مدت اعتبار: [B]${durationMin} دقیقه[/B]\n` +
       `🔗 لینک پنل اختصاصی: [URL]${panelUrl}[/URL]\n` +
       `🔑 رمز پنل: [B]${panelPassword}[/B]\n` +
-      `📍 به هر چنلی که می‌خواهید بروید و دستور [COLOR=#38bdf8][B]!come[/B][/COLOR] را برای بات خودتان بفرستید تا بلافاصله به آن چنل بیاید!`
+      `📍 به هر چنلی که می‌خواهید بروید و دستور [COLOR=#38bdf8][B]!come[/B][/COLOR] را برای بات خودتان بفرستید تا بلافاصله به آن چنل بیاید!`,
+    session.flowId
   );
   return true;
 }
