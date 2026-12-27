@@ -286,9 +286,9 @@ export async function handleTempChannelEnter(
 
   const emptyMinutes = Math.max(1, Number(cfg.tempEmptyDeleteMinutes) || 10);
   const defaultPm =
-    `[COLOR=#22c55e][B]✅ چنل موقت شما ساخته شد![/B][/COLOR] | ` +
-    `چنل: [B]{channel}[/B] | پسورد: [COLOR=#38bdf8][B]{password}[/B][/COLOR] | ` +
-    `دسترسی Channel Admin داده شد. در صورت خالی بودن به مدت {minutes} دقیقه حذف می‌شود.`;
+    `[COLOR=#22c55e][B]✅ چنل موقت شما ساخته شد![/B][/COLOR] ` +
+    `نام چنل: [B]{channel}[/B] | پسورد: [COLOR=#38bdf8][B]{password}[/B][/COLOR] | ` +
+    `دسترسی Channel Admin داده شد. در صورت خالی ماندن به مدت {minutes} دقیقه حذف می‌شود.`;
 
   const pmMsg = (cfg.tempPmTemplate || defaultPm)
     .replace(/\{username\}/g, nick)
@@ -297,47 +297,11 @@ export async function handleTempChannelEnter(
     .replace(/\{minutes\}/g, String(emptyMinutes))
     .replace(/\r\n/g, '\n')
     .trim();
-  const singleLinePm = pmMsg.replace(/\n+/g, ' | ');
 
-  // Wait briefly after clientmove so TeaSpeak updates client state reliably
-  await new Promise((r) => setTimeout(r, 800));
-  const deliveryNotes: string[] = [];
-  let pmOk = false;
-  let via = 'failed';
-  const targetClid = Number(event.clid);
-
-  const trySend = async (preferSq: boolean, text: string, label: string): Promise<boolean> => {
-    try {
-      const res = await teaSpeak.runCommand(
-        'sendtextmessage',
-        { targetmode: 1, target: targetClid, msg: text },
-        preferSq
-      );
-      if (res.ok) {
-        via = label;
-        return true;
-      }
-      deliveryNotes.push(`${label}:${res.code}:${res.message}`);
-      return false;
-    } catch (e: any) {
-      deliveryNotes.push(`${label}:${e?.message || 'err'}`);
-      return false;
-    }
-  };
-
-  // 1. Official ServerQuery PM
-  pmOk = await trySend(true, pmMsg, 'sq_pm');
-  // 2. Retry single-line ServerQuery PM (some TeaSpeak builds reject raw escaped newlines in templates)
-  if (!pmOk && singleLinePm !== pmMsg) {
-    pmOk = await trySend(true, singleLinePm, 'sq_pm_1l');
-  }
-  // 3. Fallback to WebQuery PM
-  if (!pmOk) {
-    pmOk = await trySend(false, singleLinePm, 'wq_pm');
-  }
-
-  const extra = deliveryNotes.length > 0 ? `, errors=${deliveryNotes.join('|')}` : '';
-  return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password}, delivery=${via}${extra})`;
+  // Use the exact same ServerQuery private message method as the temp music bot wizard
+  const pmRes = await sendQueryPrivateMessage(String(event.clid), String(cldbid), pmMsg);
+  const extra = pmRes.error ? `, error=${pmRes.error}` : '';
+  return `Created temp sub-channel "${chName}" (#${newCid}) for ${nick} (pwd: ${password}, delivery=${pmRes.via}${extra})`;
 }
 
 async function cleanupTempChannels(botId: string, cfg: AutomationBotConfig): Promise<string | null> {
@@ -466,17 +430,69 @@ export async function runAutomationTick(botId: string, cfg: AutomationBotConfig)
 
 const recentWizardMsgs = new Map<string, number>();
 
+async function sendQueryPrivateMessage(
+  targetClid: string,
+  targetCldbid: string,
+  message: string
+): Promise<{ ok: boolean; via: string; error?: string }> {
+  const cleanMsg = String(message || '').replace(/\r\n/g, '\n').trim();
+  const singleLine = cleanMsg.replace(/\n+/g, ' | ');
+  const errors: string[] = [];
+
+  // Always resolve the live online clid via ServerQuery (docs require active clid, never cldbid)
+  let tid = Number(targetClid);
+  if (!tid || Number.isNaN(tid)) {
+    const clients = await teaSpeak.getClientList().catch(() => []);
+    const found = clients.find((c) => targetCldbid && String(c.client_database_id) === String(targetCldbid));
+    if (found?.clid) tid = Number(found.clid);
+  }
+  if (!tid || Number.isNaN(tid)) {
+    return { ok: false, via: 'failed', error: 'invalid_clid' };
+  }
+
+  const attempt = async (preferSq: boolean, text: string, label: string) => {
+    try {
+      const res = await teaSpeak.runCommand(
+        'sendtextmessage',
+        { targetmode: 1, target: tid, msg: text },
+        preferSq
+      );
+      if (res.ok) return label;
+      errors.push(`${label}:${res.code}:${res.message}`);
+      return '';
+    } catch (e: any) {
+      errors.push(`${label}:${e?.message || 'err'}`);
+      return '';
+    }
+  };
+
+  let via = await attempt(true, cleanMsg, 'sq_pm');
+  if (!via && singleLine !== cleanMsg) {
+    via = await attempt(true, singleLine, 'sq_pm_1l');
+  }
+  if (!via) {
+    // Re-query clid by cldbid in case the user reconnected or moved during channel creation
+    if (targetCldbid) {
+      const clients = await teaSpeak.getClientList().catch(() => []);
+      const found = clients.find((c) => String(c.client_database_id) === String(targetCldbid));
+      if (found?.clid && Number(found.clid) !== tid) {
+        tid = Number(found.clid);
+        via = await attempt(true, singleLine, 'sq_pm_reclid');
+      }
+    }
+  }
+  if (!via) {
+    via = await attempt(false, singleLine, 'wq_pm');
+  }
+
+  return via
+    ? { ok: true, via }
+    : { ok: false, via: 'failed', error: errors.join('|') };
+}
+
 async function sendWizardPm(targetClid: string, message: string, _preferBotId?: string): Promise<boolean> {
-  const tid = Number(targetClid);
-  const okSq = await teaSpeak
-    .runCommand('sendtextmessage', { targetmode: 1, target: tid, msg: message }, true)
-    .then((r) => r.ok)
-    .catch(() => false);
-  if (okSq) return true;
-  return teaSpeak
-    .runCommand('sendtextmessage', { targetmode: 1, target: tid, msg: message }, false)
-    .then((r) => r.ok)
-    .catch(() => false);
+  const res = await sendQueryPrivateMessage(targetClid, '', message);
+  return res.ok;
 }
 
 export async function handleTempMusicBotEnter(
@@ -655,13 +671,23 @@ export async function handleTempMusicBotPrivateMessage(
     'INSERT INTO temp_music_bots (bot_id, flow_id, owner_cldbid, owner_uid, owner_name, role_sgid, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)'
   ).run(botId, session.flowId, session.ownerCldbid, session.ownerUid, session.ownerName, '', expiresAtMs);
 
+  const logTemp = (level: 'info' | 'warn' | 'error', text: string) => {
+    db.prepare('INSERT INTO bot_logs (bot_id, level, message) VALUES (?, ?, ?)').run(
+      botId,
+      level,
+      `[${botName}] ${text}`
+    );
+  };
+  logTemp('info', `Owner saved via ServerQuery: uid=${session.ownerUid || 'empty'}, cldbid=${session.ownerCldbid || 'empty'}, station=#${stationChannelId}`);
+
   try {
-    const conn = await connectMusicBotClient(botId, mCfg);
+    const conn = await connectMusicBotClient(botId, mCfg, logTemp);
     db.prepare('UPDATE bots SET config_json = ? WHERE id = ?').run(
       JSON.stringify({ ...mCfg, teaspeakClientId: conn.clid, identityString: conn.identityString }),
       botId
     );
   } catch (err: any) {
+    logTemp('error', `Connect failed: ${err?.message || err}`);
     db.prepare('UPDATE bots SET last_error = ? WHERE id = ?').run(err?.message || 'Connect failed', botId);
   }
 

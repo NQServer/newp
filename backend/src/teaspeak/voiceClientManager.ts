@@ -725,6 +725,19 @@ class VoiceClientManager extends EventEmitter {
       if (!cldbid) cldbid = String(sqInfo?.client_database_id || '').trim();
     }
 
+    // Direct check against temp_music_bots ownership (authoritative ServerQuery-stored owner)
+    const tempOwner = db
+      .prepare('SELECT owner_uid, owner_cldbid FROM temp_music_bots WHERE bot_id = ?')
+      .get(botId) as { owner_uid?: string; owner_cldbid?: string } | undefined;
+    if (tempOwner) {
+      if (
+        (uid && tempOwner.owner_uid && uid === String(tempOwner.owner_uid).trim()) ||
+        (cldbid && tempOwner.owner_cldbid && cldbid === String(tempOwner.owner_cldbid).trim())
+      ) {
+        return true;
+      }
+    }
+
     const dedicatedAdmins = (adminUids || []).map((u) => String(u).trim()).filter(Boolean);
     if (dedicatedAdmins.length > 0) {
       if ((uid && dedicatedAdmins.includes(uid)) || (cldbid && dedicatedAdmins.includes(cldbid))) {
